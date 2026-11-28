@@ -1,0 +1,15 @@
+name: Publication check
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  safe-files:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: python3 -B scripts/check_publishable.py HEAD
