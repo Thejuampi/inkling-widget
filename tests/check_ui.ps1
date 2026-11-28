@@ -126,7 +126,7 @@ try {
     Write-Output ('The Start button launched Inkling with PID ' + $running.pid + '.')
     Push-Location -LiteralPath $project
     try {
-        $usage = & 'C:/Python314/python.exe' -B -m tests.check_lifecycle --request-only
+        $usage = & python -B -m tests.check_lifecycle --request-only
     } finally {
         Pop-Location
     }

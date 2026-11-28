@@ -21,16 +21,26 @@ from uuid import uuid4
 
 ROOT = Path(__file__).resolve().parents[1]
 STATE = Path(os.environ.get('INKLING_WIDGET_STATE') or ROOT / 'state')
-INSTALL = Path(os.environ.get('INKLING_WIDGET_INKLING_DIR') or r'G:\models\Inkling-2-Mini')
-ENGINE = Path(os.environ.get('INKLING_WIDGET_ENGINE') or r'G:\Programs\rdna4-amd-infer\bin\ie-serve.exe')
-LAUNCHER = INSTALL / 'start-inkling-rdna4.ps1'
-RELAY = INSTALL / 'compact-tool-proxy.py'
+INSTALL_VARIABLE = 'INKLING_WIDGET_INKLING_DIR'
+ENGINE_VARIABLE = 'INKLING_WIDGET_ENGINE'
 CONFIG = Path(os.environ['APPDATA']) / 'Code' / 'User' / 'chatLanguageModels.json'
 POWERSHELL = Path(os.environ['SystemRoot']) / 'System32' / 'WindowsPowerShell' / 'v1.0' / 'powershell.exe'
 EVENT_NAME = r'Local\InklingWidget.Stop'
 ENGINE_LOG = STATE / 'engine.log'
 QUEUED = re.compile(rb'(?m)^\[\d+\] queued: (\d+) prompt tokens, max (\d+) output tokens,')
 LOOPBACK = 'http://127.0.0.1'
+
+
+def configured_path(variable):
+    value = os.environ.get(variable)
+    return Path(value) if value else None
+
+
+def require_path(variable):
+    path = configured_path(variable)
+    if path is None or not path.is_absolute():
+        raise RuntimeError(f'Set {variable} to an absolute path for your Inkling installation.')
+    return path
 
 
 def publish(name, value):
@@ -106,6 +116,7 @@ def listener_pid(port):
 
 
 def stop_external():
+    engine = require_path(ENGINE_VARIABLE)
     pid = listener_pid(8090)
     if not pid:
         return
@@ -117,7 +128,7 @@ def stop_external():
         length = win.DWORD(len(path))
         if not image_name(handle, 0, path, ct.byref(length)):
             raise ct.WinError(ct.get_last_error())
-        if Path(path.value).resolve() != ENGINE.resolve() or listener_pid(8090) != pid:
+        if Path(path.value).resolve() != engine.resolve() or listener_pid(8090) != pid:
             raise RuntimeError('Port 8090 belongs to another process.')
         if not terminate(handle, 0):
             raise ct.WinError(ct.get_last_error())
@@ -160,9 +171,12 @@ def supervise():
     error = None
     started = int(time.time() * 1000)
     try:
+        install = require_path(INSTALL_VARIABLE)
+        engine = require_path(ENGINE_VARIABLE)
+        launcher = install / 'start-inkling-rdna4.ps1'
         if listener_pid(8090) or listener_pid(8091):
             raise RuntimeError('An active process is already using an Inkling port.')
-        for path in (LAUNCHER, RELAY, ENGINE, CONFIG):
+        for path in (launcher, install / 'compact-tool-proxy.py', engine, CONFIG):
             if not path.is_file():
                 raise RuntimeError(f'Missing Inkling file at {path}')
         publish('runtime.json', {'state': 'starting', 'started': started})
@@ -183,7 +197,7 @@ def supervise():
             if children[0].poll() is not None or time.monotonic() > deadline:
                 raise RuntimeError('The Copilot relay could not start. Open Logs for details.')
         children.append(spawn(job, [str(POWERSHELL), '-NoProfile', '-NonInteractive', '-ExecutionPolicy',
-                                    'Bypass', '-File', str(LAUNCHER)], ENGINE_LOG))
+                                    'Bypass', '-File', str(launcher)], ENGINE_LOG))
         deadline = time.monotonic() + 90
         active_pid = None
         while wait(stop_event, 500) != 0:
@@ -328,7 +342,8 @@ class Metrics:
 
 
 def observe():
-    spec = importlib.util.spec_from_file_location('inkling_production_relay', RELAY)
+    relay_file = require_path(INSTALL_VARIABLE) / 'compact-tool-proxy.py'
+    spec = importlib.util.spec_from_file_location('inkling_production_relay', relay_file)
     relay = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(relay)
     groups = json.loads(CONFIG.read_text(encoding='utf-8-sig'))

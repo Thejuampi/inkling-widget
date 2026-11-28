@@ -71,9 +71,10 @@ def main():
         print('Model and relay ready. PID', running['pid'], flush=True)
         groups = json.loads(service.CONFIG.read_text(encoding='utf-8-sig'))
         key = next(group['apiKey'] for group in groups if group.get('name') == 'Local llama.cpp (compact tools)')
-        capture = service.ROOT.parent / 'work' / 'icu-copilot-wire-rdna4' / '0025.json'
-        payload = json.loads(capture.read_bytes())
-        payload.update(model='inkling-2-mini-74k', max_completion_tokens=256, temperature=0)
+        notes = '\n'.join(f'{line}. Read this synthetic note about testing a local application.' for line in range(700))
+        payload = dict(model='inkling-2-mini-74k', stream=True, stream_options={'include_usage': True},
+                       max_completion_tokens=256, temperature=0,
+                       messages=[{'role': 'user', 'content': notes + '\nWrite a 200-word summary of these notes.'}])
         phases = set()
         prompt_while_active = None
         with ThreadPoolExecutor(max_workers=1) as pool:

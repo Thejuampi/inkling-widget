@@ -5,3 +5,5 @@
 /InklingWidget.next.exe
 __pycache__/
 *.py[cod]
+.env
+.env.*

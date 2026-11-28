@@ -1,5 +1,6 @@
 """Prove two local runtime instances travel through the backend view pipe."""
 
+import argparse
 import json
 from pathlib import Path
 from queue import Empty, Queue
@@ -14,8 +15,6 @@ from backend.inventory import RuntimeClient, Server
 
 
 ROOT = service.ROOT
-CASE = ROOT.parent / 'work' / 'widget-inventory-probe'
-LLAMA = Path(r'G:\Programs\llama.cpp-b12676\llama-server.exe')
 
 
 def free_port():
@@ -24,13 +23,13 @@ def free_port():
         return listener.getsockname()[1]
 
 
-def start_model(name, file, context):
+def start_model(llama, model, name, context):
     port = free_port()
-    with (CASE / f'{file}.log').open('wb') as log:
-        process = subprocess.Popen([str(LLAMA), '-m', str(CASE / file), '--alias', name,
+    with model.with_suffix('.log').open('wb') as log:
+        process = subprocess.Popen([str(llama), '-m', str(model), '--alias', name,
                                     '--host', '127.0.0.1', '--port', str(port), '--ctx-size', str(context),
                                     '--parallel', '1', '--threads', '2', '--n-gpu-layers', 'all', '--fit', 'off', '--no-warmup'],
-                                   cwd=LLAMA.parent, stdout=log, stderr=subprocess.STDOUT,
+                                   cwd=llama.parent, stdout=log, stderr=subprocess.STDOUT,
                                    creationflags=subprocess.CREATE_NO_WINDOW)
     return process, port
 
@@ -78,13 +77,13 @@ def check_loaded_adapters():
     assert model.vram == 16384 and model.context == 2048
 
 
-def main():
+def main(llama, llama_model, qwen_model):
     check_loaded_adapters()
     children = []
     backend = None
     try:
-        for name, file, tokens in [('Test Llama', 'tiny-llama.gguf', 256), ('Test Qwen', 'tiny-qwen2.gguf', 512)]:
-            process, port = start_model(name, file, tokens)
+        for name, model, tokens in [('Test Llama', llama_model, 256), ('Test Qwen', qwen_model, 512)]:
+            process, port = start_model(llama, model, name, tokens)
             children.append(process)
             wait_ready(process, port)
         backend = subprocess.Popen([sys.executable, '-B', '-u', '-m', 'backend.dashboard_backend'],
@@ -136,4 +135,9 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('llama_server', type=Path)
+    parser.add_argument('llama_model', type=Path)
+    parser.add_argument('qwen_model', type=Path)
+    args = parser.parse_args()
+    main(args.llama_server.resolve(), args.llama_model.resolve(), args.qwen_model.resolve())

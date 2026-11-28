@@ -24,12 +24,12 @@ The installer bundles Python and installs the widget for your account without ad
 
 The model list works with supported runtimes that are already running. To start and stop Inkling 2 Mini from the widget, you need an existing Inkling installation with `start-inkling-rdna4.ps1`, `compact-tool-proxy.py`, `ie-serve.exe`, and your Copilot configuration at `%APPDATA%\Code\User\chatLanguageModels.json`. The Inkling launcher uses its own dependencies and model files.
 
-If your setup uses different paths, set these user environment variables and reopen the widget.
+Set these Windows user environment variables to the absolute paths for your own installation, then reopen the widget.
 
-| Variable | Default path |
+| Variable | What to set |
 | --- | --- |
-| `INKLING_WIDGET_INKLING_DIR` | `G:\models\Inkling-2-Mini` |
-| `INKLING_WIDGET_ENGINE` | `G:\Programs\rdna4-amd-infer\bin\ie-serve.exe` |
+| `INKLING_WIDGET_INKLING_DIR` | Directory containing the Inkling launcher and Copilot relay scripts |
+| `INKLING_WIDGET_ENGINE` | Full path to `ie-serve.exe` |
 
 ## Project layout
 
@@ -51,6 +51,19 @@ Run these commands from the project root with Windows PowerShell and Python 3.14
 powershell -NoProfile -ExecutionPolicy Bypass -File .\installer\build-widget.ps1
 python -B -m unittest tests.check_copilot_activity tests.check_metric_continuity
 python -B -m tests.check_widget_render .\InklingWidget.exe .\dist\render-check
+```
+
+The optional live inventory check takes paths to `llama-server.exe` and two compatible GGUF test models as arguments.
+
+```powershell
+python -B -m tests.check_inventory "<llama-server>" "<llama-test-model>" "<qwen-test-model>"
+```
+
+Enable the repository's publication check after cloning.
+
+```powershell
+git config core.hooksPath .githooks
+python -B scripts/check_publishable.py
 ```
 
 ## Build the installer

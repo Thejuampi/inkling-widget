@@ -1,0 +1,17 @@
+#!/bin/sh
+set -eu
+
+while read -r local_ref local_oid remote_ref remote_oid; do
+    case "$local_oid" in
+        *[!0]*) ;;
+        *) continue ;;
+    esac
+    case "$remote_oid" in
+        *[!0]*) revisions=$(git rev-list "$local_oid" "^$remote_oid") ;;
+        *) revisions=$(git rev-list "$local_oid") ;;
+    esac
+    if [ -n "$revisions" ]; then
+        # Git emits whitespace-delimited object IDs.
+        python -B scripts/check_publishable.py $revisions
+    fi
+done

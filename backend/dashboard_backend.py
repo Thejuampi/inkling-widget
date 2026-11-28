@@ -24,6 +24,9 @@ GIB = 1024 ** 3
 
 
 def controlled_external():
+    engine = service.configured_path(service.ENGINE_VARIABLE)
+    if engine is None or not engine.is_absolute():
+        return False
     pid = service.listener_pid(8090)
     if not pid:
         return False
@@ -34,7 +37,7 @@ def controlled_external():
         name = ct.create_unicode_buffer(32768)
         size = service.win.DWORD(len(name))
         return (bool(service.image_name(handle, 0, name, ct.byref(size))) and
-                Path(name.value) == service.ENGINE)
+                Path(name.value) == engine)
     finally:
         service.close(handle)
 

@@ -23,9 +23,7 @@ internal static class Program
 
     internal static string BackendPython()
     {
-        if (HasBundledPython) return BundledPython;
-        const string developmentPython = @"C:\Python314\python.exe";
-        return File.Exists(developmentPython) ? developmentPython : "python.exe";
+        return HasBundledPython ? BundledPython : "python.exe";
     }
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
