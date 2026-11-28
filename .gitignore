@@ -1,0 +1,7 @@
+/.idea/
+/dist/
+/state/
+/InklingWidget.exe
+/InklingWidget.next.exe
+__pycache__/
+*.py[cod]
