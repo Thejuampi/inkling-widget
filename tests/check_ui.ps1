@@ -50,7 +50,6 @@ $project = Split-Path -Parent $PSScriptRoot
 $app = (Resolve-Path -LiteralPath (Join-Path $project 'InklingWidget.exe')).Path
 $runtime = Join-Path $project 'state\runtime.json'
 $telemetry = Join-Path $project 'state\telemetry.json'
-$shortcut = Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'Modelos locales.lnk'
 
 function Wait-For([scriptblock]$Check, [int]$Seconds, [string]$Name) {
     $deadline = (Get-Date).AddSeconds($Seconds)
@@ -59,7 +58,7 @@ function Wait-For([scriptblock]$Check, [int]$Seconds, [string]$Name) {
         if ($result) { return $result }
         Start-Sleep -Milliseconds 250
     } while ((Get-Date) -lt $deadline)
-    throw "No se verificó $Name."
+    throw "Timed out waiting for $Name."
 }
 
 function Find-Control([string]$Name) {
@@ -70,12 +69,12 @@ function Find-Control([string]$Name) {
 
 function Invoke-Button([string]$Name) {
     $button = Wait-For { Find-Control $Name } 5 $Name
-    if (!$button.Current.IsEnabled) { throw "$Name no está habilitado." }
+    if (!$button.Current.IsEnabled) { throw "$Name is disabled." }
     $pattern = $null
     if ($button.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$pattern)) {
         $pattern.Invoke()
     } elseif (![WidgetControlTest]::PostMessage([IntPtr]$button.Current.NativeWindowHandle, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero)) {
-        throw "Windows no pudo enviar el clic de $Name."
+        throw "Windows could not click $Name."
     }
 }
 
@@ -83,65 +82,64 @@ function Get-Listeners {
     netstat.exe -ano -p tcp | Select-String '^\s*TCP\s+127\.0\.0\.1:809[01]\s+\S+\s+LISTENING\s+'
 }
 
-if (Get-Listeners) { throw 'Ya hay un servidor activo. La prueba de encendido se omitió.' }
-Start-Process -FilePath $shortcut
+if (Get-Listeners) { throw 'An Inkling server is already running. Stop it before running this test.' }
+Start-Process -FilePath $app -WorkingDirectory $project
 $widget = Wait-For {
     Get-Process -Name InklingWidget -ErrorAction SilentlyContinue |
         Where-Object { $_.Path -eq $app -and $_.MainWindowHandle -ne 0 } |
         Select-Object -First 1
-} 8 'la ventana del widget'
+} 8 'the widget window'
 $window = [System.Windows.Automation.AutomationElement]::FromHandle($widget.MainWindowHandle)
 $compact = $window.Current.BoundingRectangle.Height
-if (!(Find-Control 'Entrada') -or !(Find-Control 'Salida')) { throw 'Faltan los rótulos de velocidad.' }
+if (!(Find-Control 'Input') -or !(Find-Control 'Output')) { throw 'The throughput labels are missing.' }
 $unit = [System.Windows.Automation.PropertyCondition]::new(
     [System.Windows.Automation.AutomationElement]::NameProperty, 'tok/s')
 if ($window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $unit).Count -ne 2) {
-    throw 'Cada valor de velocidad debe tener su propia unidad.'
+    throw 'Each throughput value should display its own unit.'
 }
 if (!([WidgetControlTest]::GetWindowLongPtr($widget.MainWindowHandle, -20).ToInt64() -band 8)) {
-    throw 'El widget debe empezar sobre las demás ventanas.'
+    throw 'The widget should start on top of other windows.'
 }
-Invoke-Button 'Siempre visible'
-Wait-For { !([WidgetControlTest]::GetWindowLongPtr($widget.MainWindowHandle, -20).ToInt64() -band 8) } 5 'el pin desactivado' | Out-Null
-Invoke-Button 'Siempre visible'
-Wait-For { ([WidgetControlTest]::GetWindowLongPtr($widget.MainWindowHandle, -20).ToInt64() -band 8) } 5 'el pin activado' | Out-Null
-Write-Output 'El pin de la cabecera activa y desactiva Siempre visible.'
-if (Find-Control 'Sesiones observadas') { throw 'Las sesiones deben quedar ocultas al abrir.' }
-Invoke-Button 'Detalles'
-Wait-For { ($window.Current.BoundingRectangle.Height -gt $compact) -and (Find-Control 'Sesiones observadas') } 5 'la vista de detalles' | Out-Null
-Invoke-Button 'Ocultar detalles'
-Wait-For { $window.Current.BoundingRectangle.Height -eq $compact } 5 'la vista compacta' | Out-Null
-Write-Output 'Detalles se expanden y se ocultan con el botón real de Windows.'
+Invoke-Button 'Always on top'
+Wait-For { !([WidgetControlTest]::GetWindowLongPtr($widget.MainWindowHandle, -20).ToInt64() -band 8) } 5 'always on top to turn off' | Out-Null
+Invoke-Button 'Always on top'
+Wait-For { ([WidgetControlTest]::GetWindowLongPtr($widget.MainWindowHandle, -20).ToInt64() -band 8) } 5 'always on top to turn on' | Out-Null
+Write-Output 'The pin toggles Always on top.'
+if (Find-Control 'Copilot sessions') { throw 'Sessions should be hidden when the widget opens.' }
+Invoke-Button 'Details'
+Wait-For { ($window.Current.BoundingRectangle.Height -gt $compact) -and (Find-Control 'Copilot sessions') } 5 'the details view' | Out-Null
+Invoke-Button 'Hide details'
+Wait-For { $window.Current.BoundingRectangle.Height -eq $compact } 5 'the compact view' | Out-Null
+Write-Output 'The native Details button opens and closes the details view.'
 
 $started = $false
 try {
-    Invoke-Button 'Encender'
+    Invoke-Button 'Start'
     $started = $true
     $running = Wait-For {
         $state = Get-Content -LiteralPath $runtime -Raw -ErrorAction SilentlyContinue | ConvertFrom-Json
         if ($state.state -eq 'error') { throw $state.error }
         if ($state.state -eq 'running') { $state }
-    } 100 'el servidor local'
-    if (!(Get-Listeners)) { throw 'El PID del servidor no abrió los puertos.' }
-    Wait-For { [WidgetControlTest]::Models($widget.MainWindowHandle) -contains 'Inkling 2 Mini' } 10 'el modelo informado por el backend' | Out-Null
-    Write-Output ('El botón Encender inició Inkling con PID ' + $running.pid + '.')
+    } 100 'the local server'
+    if (!(Get-Listeners)) { throw 'The server did not open its ports.' }
+    Wait-For { [WidgetControlTest]::Models($widget.MainWindowHandle) -contains 'Inkling 2 Mini' } 10 'the model reported by the backend' | Out-Null
+    Write-Output ('The Start button launched Inkling with PID ' + $running.pid + '.')
     Push-Location -LiteralPath $project
     try {
         $usage = & 'C:/Python314/python.exe' -B -m tests.check_lifecycle --request-only
     } finally {
         Pop-Location
     }
-    if ($LASTEXITCODE -ne 0) { throw 'La solicitud de telemetría local falló.' }
+    if ($LASTEXITCODE -ne 0) { throw 'The local telemetry request failed.' }
     $metrics = $usage | ConvertFrom-Json
-    if (!$metrics.completion_tokens) { throw 'La solicitud no emitió tokens.' }
-    $lastContext = [string][char]0xDA + 'ltimo contexto'
-    Wait-For { (Find-Control $lastContext) -and ([WidgetControlTest]::Models($widget.MainWindowHandle) -contains 'Inkling 2 Mini') } 8 'la telemetría recibida por la UI' | Out-Null
-    Write-Output 'La vista conserva el modelo al recibir los cambios de contexto y velocidad.'
-    Invoke-Button 'Apagar'
-    Wait-For { !(Get-Listeners) } 15 'el cierre del modelo y el conector' | Out-Null
-    Wait-For { Find-Control 'Encender' } 5 'el rearmado del botón' | Out-Null
+    if (!$metrics.completion_tokens) { throw 'The request generated no tokens.' }
+    Wait-For { (Find-Control 'Last context') -and ([WidgetControlTest]::Models($widget.MainWindowHandle) -contains 'Inkling 2 Mini') } 8 'the telemetry update in the widget' | Out-Null
+    Write-Output 'The widget keeps the selected model as context and throughput update.'
+    Invoke-Button 'Stop'
+    Wait-For { !(Get-Listeners) } 15 'the model and relay to stop' | Out-Null
+    Wait-For { Find-Control 'Start' } 5 'the Start button to return' | Out-Null
     $started = $false
-    Write-Output 'El mismo botón apagó Inkling y volvió a Encender.'
+    Write-Output 'The same button stopped Inkling and returned to Start.'
 }
 finally {
     if ($started) {

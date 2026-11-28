@@ -27,9 +27,9 @@ class MetricContinuity(unittest.TestCase):
                               updated=datetime(2026, 11, 27, 21, 9, 54).timestamp()),
                          dict(id='older', profile='Inkling · 256K', count=1, prompt=1000)]
         rows = self.dashboard.project()['details']['sessions']
-        self.assertEqual(rows[0]['label'], 'recent · 256K · 125 solicitudes · 192.183 tokens')
-        self.assertEqual(rows[0]['time'], '27/11 21:09')
-        self.assertIn('27/11/2026 21:09:54', rows[0]['hint'])
+        self.assertEqual(rows[0]['label'], 'recent · 256K · 125 requests · 192,183 tokens')
+        self.assertEqual(rows[0]['time'], 'Nov 27 21:09')
+        self.assertIn('2026-11-27 21:09:54', rows[0]['hint'])
         self.assertEqual(rows[1]['time'], '—')
 
     def test_next_turn_holds_values_and_keeps_context_budget_together(self):
@@ -41,7 +41,7 @@ class MetricContinuity(unittest.TestCase):
 
         self.requests.append(queued)
         waiting = self.dashboard.project()
-        self.assertEqual(waiting['activity'], 'Procesando contexto')
+        self.assertEqual(waiting['activity'], 'Processing context')
         self.assertEqual(waiting['flow'], 'input')
         self.assertEqual(waiting['context'], finished['context'])
         self.assertEqual(waiting['rates'], finished['rates'])
@@ -65,20 +65,20 @@ class MetricContinuity(unittest.TestCase):
         held = self.dashboard.project()
         self.assertEqual(held['context']['used'], measured['context']['used'])
         self.assertEqual(held['rates'], measured['rates'])
-        self.assertEqual(held['context']['heading'], 'Último contexto')
+        self.assertEqual(held['context']['heading'], 'Last context')
 
     def test_queued_input_preserves_live_output_and_compaction_has_its_own_signal(self):
         self.requests = [request(1, phase='decode', prompt=1024, chunks=10, live_rate=60), request(2)]
         queued = self.dashboard.project()
         self.assertEqual(queued['flow'], 'both')
-        self.assertEqual(queued['input_hint'], 'Entrada pendiente')
+        self.assertEqual(queued['input_hint'], 'Input queued')
         self.assertEqual(queued['rates']['output'], 60)
 
         self.dashboard.compaction = True, None
         compacting = self.dashboard.project()
         self.assertTrue(compacting['compacting'])
         self.assertEqual(compacting['flow'], 'both')
-        self.assertEqual(compacting['input_hint'], 'Compactando contexto')
+        self.assertEqual(compacting['input_hint'], 'Compacting context')
         self.assertEqual(compacting['rates'], queued['rates'])
 
         self.requests = []
@@ -86,7 +86,7 @@ class MetricContinuity(unittest.TestCase):
         idle = self.dashboard.project()
         self.assertFalse(idle['compacting'])
         self.assertIsNone(idle['flow'])
-        self.assertEqual(idle['input_hint'], 'Última compactación · 3 min 11 s')
+        self.assertEqual(idle['input_hint'], 'Last compaction · 3 min 11 s')
 
     def test_selection_keeps_measurements_with_the_runtime_that_produced_them(self):
         self.requests = [request(1, phase='done', prompt=60, output=30, prefill_rate=4200, decode_rate=110)]

@@ -83,7 +83,7 @@ def main():
     children = []
     backend = None
     try:
-        for name, file, tokens in [('Prueba Llama', 'tiny-llama.gguf', 256), ('Prueba Qwen', 'tiny-qwen2.gguf', 512)]:
+        for name, file, tokens in [('Test Llama', 'tiny-llama.gguf', 256), ('Test Qwen', 'tiny-qwen2.gguf', 512)]:
             process, port = start_model(name, file, tokens)
             children.append(process)
             wait_ready(process, port)
@@ -100,24 +100,19 @@ def main():
                 views.put(dict(state))
 
         threading.Thread(target=receive, daemon=True).start()
-        view = expect(views, lambda state: {'Prueba Llama', 'Prueba Qwen'} <=
+        view = expect(views, lambda state: {'Test Llama', 'Test Qwen'} <=
                       {row['label'] for row in state['models']}, 'both live instances must be visible')
-        qwen = next(row for row in view['models'] if row['label'] == 'Prueba Qwen')
+        qwen = next(row for row in view['models'] if row['label'] == 'Test Qwen')
         backend.stdin.write(json.dumps({'action': 'select', 'key': qwen['key']}) + '\n')
         backend.stdin.flush()
         chosen = expect(views, lambda state: state['selected'] == qwen['key'], 'selection must come from the backend')
         assert chosen['context']['total'] == 512, chosen['context']
         assert chosen['rates']['input'] is None and chosen['rates']['output'] is None
-        print('Dos instancias reales detectadas. El backend proyecta la selección y sus 512 tokens de ventana.', flush=True)
-        preview = ROOT / 'docs' / 'widget-preview.png'
-        staged = ROOT / 'InklingWidget.next.exe'
-        if staged.exists():
-            subprocess.run([str(staged), '--snapshot', str(preview)], check=True, timeout=20,
-                           creationflags=subprocess.CREATE_NO_WINDOW)
+        print('Both live instances were detected. The selected instance reports a 512-token context window.', flush=True)
         children[1].terminate()
         children[1].wait(timeout=5)
-        view = expect(views, lambda state: 'Prueba Qwen' not in {row['label'] for row in state['models']} and
-                      'Prueba Llama' in {row['label'] for row in state['models']}, 'stopped instance must be removed')
+        view = expect(views, lambda state: 'Test Qwen' not in {row['label'] for row in state['models']} and
+                      'Test Llama' in {row['label'] for row in state['models']}, 'stopped instance must be removed')
         assert view['selected'] != qwen['key']
         assert view['context']['total'] == 256, view['context']
         try:
@@ -126,7 +121,7 @@ def main():
             pass
         else:
             raise AssertionError('the pipe sent an unchanged view')
-        print('Al cerrar una instancia, la otra sigue disponible. La tubería queda en silencio si la vista no cambia.', flush=True)
+        print('The other instance stayed available. The pipe sent updates only when the view changed.', flush=True)
     finally:
         if backend is not None:
             backend.stdin.close()

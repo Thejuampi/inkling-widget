@@ -103,14 +103,14 @@ def decode_sample(row):
 @lru_cache(maxsize=96)
 def session_view(session, model_profile, count, context, updated):
     profile = model_profile.rsplit(' · ', 1)[-1]
-    unit = 'solicitud' if count == 1 else 'solicitudes'
-    prompt = format(context, ',').replace(',', '.') if context is not None else '—'
+    unit = 'request' if count == 1 else 'requests'
+    prompt = format(context, ',') if context is not None else '—'
     label = f'{session} · {profile} · {count} {unit} · {prompt} tokens'
     if updated is None:
-        return {'label': label, 'time': '—', 'hint': 'Hora de la última solicitud desconocida'}
+        return {'label': label, 'time': '—', 'hint': 'Last request time unavailable'}
     stamp = datetime.fromtimestamp(updated)
-    return {'label': label, 'time': stamp.strftime('%d/%m %H:%M'),
-            'hint': f'Última solicitud observada · {stamp:%d/%m/%Y %H:%M:%S} (hora local)'}
+    return {'label': label, 'time': stamp.strftime('%b %d %H:%M'),
+            'hint': f'Last observed request · {stamp:%Y-%m-%d %H:%M:%S} (local time)'}
 
 
 class Dashboard:
@@ -210,12 +210,12 @@ class Dashboard:
         latest = context_row or active or {}
         flow = None
         compacting = False
-        input_hint = 'Entrada en reposo'
+        input_hint = 'Input idle'
         if self.command_error or state == 'error':
-            activity = self.command_error or self.state.read('runtime.json').get('error') or 'Error al iniciar Inkling'
+            activity = self.command_error or self.state.read('runtime.json').get('error') or 'Could not start Inkling'
             tone = 'error'
         elif state in ('starting', 'stopping'):
-            activity = 'Cargando Inkling…' if state == 'starting' else 'Apagando Inkling…'
+            activity = 'Starting Inkling…' if state == 'starting' else 'Stopping Inkling…'
             tone = 'pending'
         elif observed:
             incoming = any(row.get('phase') != 'decode' for row in active_requests)
@@ -223,19 +223,19 @@ class Dashboard:
             flow = {(True, True): 'both', (True, False): 'input', (False, True): 'output'}.get((incoming, outgoing))
             compacting, duration = self.compaction
             if compacting:
-                input_hint = 'Compactando contexto'
+                input_hint = 'Compacting context'
             elif incoming:
-                input_hint = 'Entrada pendiente' if outgoing else 'Procesando contexto'
+                input_hint = 'Input queued' if outgoing else 'Processing context'
             elif duration is not None:
                 minutes, seconds = divmod(duration, 60)
                 elapsed = f'{minutes} min {seconds:02d} s' if minutes else f'{seconds} s'
-                input_hint = f'Última compactación · {elapsed}'
-            activity = input_hint if incoming or compacting else 'Generando' if outgoing else 'En espera'
+                input_hint = f'Last compaction · {elapsed}'
+            activity = input_hint if incoming or compacting else 'Generating' if outgoing else 'Idle'
             tone = 'ready'
         else:
-            activity = 'Sin modelos cargados' if selected is None else 'Sin telemetría de Copilot'
+            activity = 'No models loaded' if selected is None else 'No Copilot telemetry'
             tone = 'muted'
-        action_text = {'start': 'Encender', 'stop': 'Apagar'}.get(action)
+        action_text = {'start': 'Start', 'stop': 'Stop'}.get(action)
         input_limit, output_limit = number(latest.get('input_limit')), number(latest.get('output_limit'))
         capacity = input_limit + output_limit if input_limit is not None and output_limit is not None else selected.context if selected else None
         prompt, generated = number(latest.get('prompt')), number(latest.get('output'))
@@ -253,11 +253,11 @@ class Dashboard:
         rows = [{'key': model.key, 'label': model.name, 'source': model.server.runtime}
                 for model in self.models.values()]
         return {'activity': activity, 'tone': tone, 'flow': flow, 'compacting': compacting, 'input_hint': input_hint,
-                'power': {'label': action_text or ('Apagando…' if state == 'stopping' else 'Encendiendo…'),
+                'power': {'label': action_text or ('Stopping…' if state == 'stopping' else 'Starting…'),
                           'enabled': action is not None, 'accent': action == 'start',
                           'hint': (action_text + ' Inkling 2 Mini') if action_text and tone != 'error' else activity},
                 'models': rows, 'selected': self.selection,
-                'context': {'heading': 'Último contexto' if previous_context else 'Contexto',
+                'context': {'heading': 'Last context' if previous_context else 'Context',
                             'used': prompt + generated if prompt is not None else None, 'total': capacity,
                             'approximate': approximate, 'input_limit': input_limit, 'output_limit': output_limit,
                             'bar_used': used_input / width, 'bar_boundary': entry / width,
@@ -266,9 +266,9 @@ class Dashboard:
                 'rates': {'input': prefill_rate, 'output': output_rate, 'approximate': estimated_rate},
                 'details': {'runtime': selected.server.runtime if selected else '—', 'pid': pid,
                             'vram': vram / GIB if vram is not None else None,
-                            'sessions_title': f'Sesiones observadas · {len(session_rows)}' if session_rows else 'Sesiones observadas',
-                            'empty': ('Sin sesiones observadas de Copilot para este modelo.' if selected and not observed else
-                                      'Las sesiones aparecen al usar un modelo con Copilot.'),
+                            'sessions_title': f'Copilot sessions · {len(session_rows)}' if session_rows else 'Copilot sessions',
+                            'empty': ('No Copilot sessions observed for this model.' if selected and not observed else
+                                      'Use the model in Copilot to see sessions here.'),
                             'sessions': [session_view(row['id'], row['profile'], row['count'], row.get('prompt'),
                                                       row.get('updated'))
                                          for row in session_rows[:3]]}}

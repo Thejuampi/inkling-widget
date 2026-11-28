@@ -16,7 +16,7 @@ SolidCompression=yes
 WizardStyle=modern
 
 [Languages]
-Name: "spanish"; MessagesFile: "compiler:Languages\Spanish.isl"
+Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; Flags: unchecked
@@ -27,8 +27,8 @@ Source: "backend\*.py"; DestDir: "{app}\backend"; Flags: ignoreversion
 Source: "python\*"; DestDir: "{app}\python"; Flags: ignoreversion recursesubdirs
 
 [Icons]
-Name: "{autoprograms}\Modelos locales"; Filename: "{app}\InklingWidget.exe"; WorkingDir: "{app}"
+Name: "{autoprograms}\Inkling Widget"; Filename: "{app}\InklingWidget.exe"; WorkingDir: "{app}"
 Name: "{autodesktop}\Inkling Widget"; Filename: "{app}\InklingWidget.exe"; WorkingDir: "{app}"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\InklingWidget.exe"; WorkingDir: "{app}"; Description: "Abrir Modelos locales"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\InklingWidget.exe"; WorkingDir: "{app}"; Description: "{cm:LaunchProgram,Inkling Widget}"; Flags: nowait postinstall skipifsilent

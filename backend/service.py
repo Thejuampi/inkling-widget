@@ -118,7 +118,7 @@ def stop_external():
         if not image_name(handle, 0, path, ct.byref(length)):
             raise ct.WinError(ct.get_last_error())
         if Path(path.value).resolve() != ENGINE.resolve() or listener_pid(8090) != pid:
-            raise RuntimeError('El puerto 8090 pertenece a otro proceso.')
+            raise RuntimeError('Port 8090 belongs to another process.')
         if not terminate(handle, 0):
             raise ct.WinError(ct.get_last_error())
     finally:
@@ -161,10 +161,10 @@ def supervise():
     started = int(time.time() * 1000)
     try:
         if listener_pid(8090) or listener_pid(8091):
-            raise RuntimeError('Los puertos de Inkling están ocupados. Revisá el proceso activo.')
+            raise RuntimeError('An active process is already using an Inkling port.')
         for path in (LAUNCHER, RELAY, ENGINE, CONFIG):
             if not path.is_file():
-                raise RuntimeError(f'Falta un archivo de la instalación local de Inkling: {path}')
+                raise RuntimeError(f'Missing Inkling file at {path}')
         publish('runtime.json', {'state': 'starting', 'started': started})
         publish('telemetry.json', {'requests': [], 'sessions': []})
         ENGINE_LOG.write_bytes(b'')
@@ -181,19 +181,19 @@ def supervise():
             if wait(stop_event, 250) == 0:
                 return
             if children[0].poll() is not None or time.monotonic() > deadline:
-                raise RuntimeError('El conector de Copilot no pudo iniciar. Abrí el registro.')
+                raise RuntimeError('The Copilot relay could not start. Open Logs for details.')
         children.append(spawn(job, [str(POWERSHELL), '-NoProfile', '-NonInteractive', '-ExecutionPolicy',
                                     'Bypass', '-File', str(LAUNCHER)], ENGINE_LOG))
         deadline = time.monotonic() + 90
         active_pid = None
         while wait(stop_event, 500) != 0:
             if any(child.poll() is not None for child in children):
-                raise RuntimeError('Inkling o el conector se cerró. Abrí el registro.')
+                raise RuntimeError('Inkling or the Copilot relay exited. Open Logs for details.')
             if not active_pid and ready(8090, 'health', 'status', 'ok'):
                 active_pid = listener_pid(8090)
                 publish('runtime.json', {'state': 'running', 'pid': active_pid, 'started': started})
             if not active_pid and time.monotonic() > deadline:
-                raise RuntimeError('Inkling tardó más de 90 segundos en iniciar. Abrí el registro.')
+                raise RuntimeError('Inkling took more than 90 seconds to start. Open Logs for details.')
     except (OSError, RuntimeError) as exc:
         error = str(exc)
     finally:

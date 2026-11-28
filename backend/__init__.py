@@ -1,1 +1,1 @@
-"""Backend for the Modelos locales widget."""
+"""Backend for Inkling Widget."""

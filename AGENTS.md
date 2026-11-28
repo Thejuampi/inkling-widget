@@ -1,6 +1,6 @@
-# Reglas del widget
+# Widget rules
 
-| Regla | Cómo se comprueba |
+| Rule | How to verify |
 | --- | --- |
-| La fase de inferencia se indica con una flecha junto a su valor de Entrada o Salida. La descripción accesible lleva el nombre de la fase. | `RateArrow` pinta el indicador. `tests/check_widget_render.py` compara capturas nativas y detecta cambios fuera de los símbolos. |
-| El origen de los dígitos queda fijo al activar o quitar `≈`. | `NumberLabel` pinta la marca en un espacio reservado. `tests/check_widget_render.py` fija los valores, alterna la aproximación y compara la posición del texto. |
+| An arrow next to the Input or Output value indicates the inference phase. The accessible description names the phase. | `RateArrow` draws the indicator. `tests/check_widget_render.py` compares native screenshots and detects changes outside the indicators. |
+| The digits start at the same position when `≈` appears or disappears. | `NumberLabel` draws the mark in reserved space. `tests/check_widget_render.py` holds the values fixed, toggles approximation, and compares text positions. |

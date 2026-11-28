@@ -19,7 +19,7 @@ internal static class Program
     internal static readonly string State = HasBundledPython
         ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "InklingWidget", "state")
         : Path.Combine(Root, "state");
-    internal const string Title = "Modelos locales";
+    internal const string Title = "Local Models";
 
     internal static string BackendPython()
     {
@@ -77,7 +77,7 @@ internal sealed class Dashboard : Form
     private static readonly Color CompactionSignal = Color.FromArgb(190, 160, 255);
     private static readonly Color IdleSignal = Color.FromArgb(122, 141, 155);
     private static readonly Color ErrorColor = Color.FromArgb(255, 159, 158);
-    private static readonly CultureInfo NumberFormat = CultureInfo.GetCultureInfo("es-AR");
+    private static readonly CultureInfo NumberFormat = CultureInfo.InvariantCulture;
     private readonly Label contextHeader, sessionTitle, empty, runtimeName;
     private readonly RateArrow inputArrow, outputArrow;
     private readonly NumberLabel contextUsed, contextLimit, inputRate, outputRate, processId, vram, inputLimitDetail, outputLimitDetail;
@@ -120,27 +120,27 @@ internal sealed class Dashboard : Form
         Location = new Point(Math.Max(display.Left, display.Right - Width - 20), display.Top + 40);
         SuspendLayout();
 
-        Label title = AddLabel("Modelos locales", 20, 12, 205, 36, 18f, TextColor, true);
+        Label title = AddLabel(Program.Title, 20, 12, 205, 36, 18f, TextColor, true);
         title.MouseDown += DragWindow;
         MouseDown += delegate(object sender, MouseEventArgs e) { if (e.Y < modelList.Top) DragWindow(sender, e); };
-        AddChromeButton("Minimizar", 306, false, delegate { WindowState = FormWindowState.Minimized; });
-        AddChromeButton("Cerrar widget", 342, true, delegate { Close(); });
-        power = AddButton("Encender", 265, 13, 34, 33, true);
+        AddChromeButton("Minimize", 306, false, delegate { WindowState = FormWindowState.Minimized; });
+        AddChromeButton("Close widget", 342, true, delegate { Close(); });
+        power = AddButton("Start", 265, 13, 34, 33, true);
         power.Glyph = 3;
-        power.AccessibleDescription = "Controla Inkling 2 Mini";
+        power.AccessibleDescription = "Controls Inkling 2 Mini";
         power.Click += delegate { SendCommand("power"); };
-        hints.SetToolTip(power, "Encender Inkling 2 Mini");
-        pinned = new PinToggle { Text = "Siempre visible", AccessibleName = "Siempre visible", Checked = true,
+        hints.SetToolTip(power, "Start Inkling 2 Mini");
+        pinned = new PinToggle { Text = "Always on top", AccessibleName = "Always on top", Checked = true,
             Bounds = new Rectangle(230, 16, 28, 27), BackColor = Background, Cursor = Cursors.Hand };
         pinned.CheckedChanged += delegate {
             TopMost = pinned.Checked;
-            hints.SetToolTip(pinned, pinned.Checked ? "Quitar siempre visible" : "Mantener siempre visible");
+            hints.SetToolTip(pinned, pinned.Checked ? "Turn off always on top" : "Keep widget on top");
         };
-        hints.SetToolTip(pinned, "Quitar siempre visible");
+        hints.SetToolTip(pinned, "Turn off always on top");
         Controls.Add(pinned);
         modelList = new ListBox { Bounds = new Rectangle(20, 52, 350, 23), IntegralHeight = false,
             BorderStyle = BorderStyle.None, BackColor = Background, ForeColor = TextColor,
-            DrawMode = DrawMode.OwnerDrawFixed, ItemHeight = 23, AccessibleName = "Modelos cargados", Visible = false };
+            DrawMode = DrawMode.OwnerDrawFixed, ItemHeight = 23, AccessibleName = "Loaded models", Visible = false };
         modelList.DrawItem += DrawModel;
         modelList.SelectedIndexChanged += delegate {
             var item = modelList.SelectedItem as ModelRow;
@@ -149,18 +149,18 @@ internal sealed class Dashboard : Form
         Controls.Add(modelList);
         AddLine(55);
 
-        contextHeader = AddLabel("Contexto", 20, 66, 350, 18, 9f, Muted, true);
+        contextHeader = AddLabel("Context", 20, 66, 350, 18, 9f, Muted, true);
         var context = AddLineOfText(20, 86, 350, 33);
         contextUsed = AddNumber(context, 17f, 0, 0, TextColor, reserveApproximation: true);
         AddInline(context, "/", 13f, 5, Muted);
         contextLimit = AddNumber(context, 13f, 5, 0, Muted);
         AddInline(context, "tokens", 9f, 10, Muted);
-        meter = new Meter { Bounds = new Rectangle(20, 125, 350, 7), AccessibleName = "Uso del contexto" };
+        meter = new Meter { Bounds = new Rectangle(20, 125, 350, 7), AccessibleName = "Context usage" };
         Controls.Add(meter);
-        hints.SetToolTip(meter, "Entrada usada · entrada libre · reserva de salida");
+        hints.SetToolTip(meter, "Used input · available input · output reserve");
 
-        AddLabel("Entrada", 20, 147, 170, 18, 9f, Muted);
-        AddLabel("Salida", 202, 147, 168, 18, 9f, Muted);
+        AddLabel("Input", 20, 147, 170, 18, 9f, Muted);
+        AddLabel("Output", 202, 147, 168, 18, 9f, Muted);
         var input = AddLineOfText(20, 167, 170, 29);
         inputArrow = new RateArrow(false);
         input.Controls.Add(inputArrow);
@@ -173,7 +173,7 @@ internal sealed class Dashboard : Form
         AddInline(output, "tok/s", 9f, 8, Muted);
         AddLine(204);
 
-        detailsToggle = AddButton("Detalles", 12, 209, 122, 26, false, true);
+        detailsToggle = AddButton("Details", 12, 209, 122, 26, false, true);
         detailsToggle.TextAlign = ContentAlignment.MiddleLeft;
         detailsToggle.Padding = new Padding(8, 0, 8, 0);
         detailsToggle.Click += delegate { ToggleDetails(); };
@@ -186,18 +186,18 @@ internal sealed class Dashboard : Form
         AddInline(model, "GiB VRAM", 9f, 0, Muted);
         detailControls.Add(model);
         var limits = AddLineOfText(20, detailsTop + 25, 176, 22);
-        AddInline(limits, "Entrada máx.", 9f, 0, Muted);
+        AddInline(limits, "Input limit", 9f, 0, Muted);
         inputLimitDetail = AddNumber(limits, 9f, 0, 0, TextColor);
         AddInline(limits, "tokens", 9f, 0, Muted);
         var reserve = AddLineOfText(202, detailsTop + 25, 168, 22);
-        AddInline(reserve, "Reserva", 9f, 0, Muted);
+        AddInline(reserve, "Reserve", 9f, 0, Muted).AccessibleName = "Output reserve";
         outputLimitDetail = AddNumber(reserve, 9f, 0, 0, TextColor);
         AddInline(reserve, "tokens", 9f, 0, Muted);
         detailControls.Add(limits);
         detailControls.Add(reserve);
-        sessionTitle = AddLabel("Sesiones observadas", 20, detailsTop + 56, 245, 20, 10f, TextColor, true);
-        empty = AddLabel("Las sesiones aparecen al usar Inkling en Copilot.", 20, detailsTop + 80, 350, 21, 9f, Muted);
-        logs = AddButton("Registro", 286, detailsTop + 54, 84, 23, false, true);
+        sessionTitle = AddLabel("Copilot sessions", 20, detailsTop + 56, 245, 20, 10f, TextColor, true);
+        empty = AddLabel("Use the model in Copilot to see sessions here.", 20, detailsTop + 80, 350, 21, 9f, Muted);
+        logs = AddButton("Logs", 286, detailsTop + 54, 84, 23, false, true);
         logs.Click += delegate { Directory.CreateDirectory(Program.State); Process.Start("explorer.exe", Quote(Program.State)); };
         detailControls.AddRange(new Control[] { sessionTitle, logs });
         for (int i = 0; i < sessionRows.Length; i++)
@@ -239,7 +239,7 @@ internal sealed class Dashboard : Form
     private void ToggleDetails()
     {
         detailsOpen = !detailsOpen;
-        detailsToggle.Text = detailsOpen ? "Ocultar detalles" : "Detalles";
+        detailsToggle.Text = detailsOpen ? "Hide details" : "Details";
         foreach (Control control in detailControls) control.Visible = detailsOpen;
         UpdateSessionVisibility();
         ResizeForContent();
@@ -420,7 +420,7 @@ internal sealed class Dashboard : Form
             this.outgoing = outgoing;
             Size = new Size(16, 20);
             Margin = new Padding(0, 4, 4, 0);
-            AccessibleName = outgoing ? "Flujo de salida" : "Flujo de entrada";
+            AccessibleName = outgoing ? "Output flow" : "Input flow";
         }
 
         internal void SetMark(FlowMark value)
@@ -494,7 +494,7 @@ internal sealed class Dashboard : Form
             if (approximate != estimate)
             {
                 approximate = estimate;
-                AccessibleDescription = estimate ? "Valor aproximado" : null;
+                AccessibleDescription = estimate ? "Estimated value" : null;
                 Invalidate();
             }
         }
@@ -706,8 +706,8 @@ internal sealed class Dashboard : Form
     private void ShowBackendError()
     {
         if (IsDisposed) return;
-        ShowActivity("error", null, false, "Backend desconectado");
-        hints.SetToolTip(power, "Backend desconectado");
+        ShowActivity("error", null, false, "Backend disconnected");
+        hints.SetToolTip(power, "Backend disconnected");
         power.Enabled = false;
     }
 
@@ -732,7 +732,7 @@ internal sealed class Dashboard : Form
     {
         if (view.ContainsKey("models")) ApplyModelRows(Get(view, "models") as object[], Str(view, "selected"));
         if (view.ContainsKey("activity")) ShowActivity(Str(view, "tone"), Str(view, "flow"),
-            Flag(view, "compacting"), Str(view, "input_hint", "Entrada en reposo"));
+            Flag(view, "compacting"), Str(view, "input_hint", "Input idle"));
 
         var action = Get(view, "power") as Dictionary<string, object>;
         if (action != null)
@@ -748,7 +748,7 @@ internal sealed class Dashboard : Form
         var context = Get(view, "context") as Dictionary<string, object>;
         if (context != null)
         {
-            SetText(contextHeader, Str(context, "heading", "Contexto"));
+            SetText(contextHeader, Str(context, "heading", "Context"));
             contextUsed.SetValue(Num(context, "used"), Flag(context, "approximate"));
             contextLimit.SetValue(Num(context, "total"));
             meter.UpdateBudget(Num(context, "bar_used").GetValueOrDefault(),
@@ -779,7 +779,7 @@ internal sealed class Dashboard : Form
         bool incoming = direction == "input" || direction == "both";
         bool outgoing = direction == "output" || direction == "both";
         SetArrow(inputArrow, compacting ? FlowMark.Compacting : incoming ? FlowMark.Active : FlowMark.Idle, inputHint);
-        SetArrow(outputArrow, outgoing ? FlowMark.Active : FlowMark.Idle, outgoing ? "Generando" : "Salida en reposo");
+        SetArrow(outputArrow, outgoing ? FlowMark.Active : FlowMark.Idle, outgoing ? "Generating" : "Output idle");
         power.SetSignal(tone == "pending" ? Amber : tone == "error" ? ErrorColor : Color.Empty);
     }
 
@@ -795,8 +795,8 @@ internal sealed class Dashboard : Form
     {
         var rows = Get(details, "sessions") as object[];
         int count = rows == null ? 0 : rows.Length;
-        SetText(sessionTitle, Str(details, "sessions_title", "Sesiones observadas"));
-        SetText(empty, Str(details, "empty", "Las sesiones aparecen al usar un modelo con Copilot."));
+        SetText(sessionTitle, Str(details, "sessions_title", "Copilot sessions"));
+        SetText(empty, Str(details, "empty", "Use the model in Copilot to see sessions here."));
         for (int i = 0; i < sessionRows.Length; i++)
         {
             var value = i < count ? rows[i] : null;
@@ -864,7 +864,7 @@ internal sealed class Dashboard : Form
             snapshot.StandardInput.Close();
             var view = ParseView(snapshot.StandardOutput.ReadToEnd());
             snapshot.WaitForExit();
-            if (view == null || snapshot.ExitCode != 0) throw new InvalidOperationException("No se pudo leer el backend.");
+            if (view == null || snapshot.ExitCode != 0) throw new InvalidOperationException("Could not read the backend view.");
             ApplyView(view);
         }
         Application.DoEvents();

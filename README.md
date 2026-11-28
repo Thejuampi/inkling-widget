@@ -1,33 +1,51 @@
 # Inkling Widget
 
-**Modelos locales** es un widget de escritorio de Windows para ver qué modelos están cargados en los motores de inferencia locales. También puede encender y apagar una instalación existente de Inkling 2 Mini.
+Inkling Widget is a native Windows desktop widget for local inference. See which models are loaded in RDNA4, llama.cpp, Ollama, and LM Studio. For a monitored Inkling 2 Mini instance, the widget shows context usage, input and output throughput, and Copilot session activity.
 
-## Instalar
+## Screenshots
 
-Después de compilar el instalador, ejecutá `dist\InklingWidget-Setup-0.1.0-x64.exe` en Windows 10 u 11 de 64 bits y abrí **Modelos locales** desde el menú Inicio. Se instala para tu cuenta, sin permisos de administrador. El instalador trae el Python que usa el widget. Los registros y el estado se guardan en `%LOCALAPPDATA%\InklingWidget\state` y se conservan al desinstalar.
+### Compact view
 
-El inventario funciona con los motores locales compatibles que estén en ejecución. Para usar **Encender** con Inkling 2 Mini, necesitás tu instalación de Inkling, con `start-inkling-rdna4.ps1` y `compact-tool-proxy.py`, el ejecutable `ie-serve.exe` y la configuración de Copilot en `%APPDATA%\Code\User\chatLanguageModels.json`. El lanzador de Inkling sigue usando sus propios requisitos y archivos de modelo.
+![Compact Inkling Widget showing context usage and live token throughput](docs/widget-preview.png)
 
-El widget busca esos archivos en las rutas de la instalación original. Si tu instalación usa otras rutas, configurá estas variables de usuario y volvé a abrir el widget.
+### Details view
 
-| Variable | Ruta predeterminada |
+![Expanded Inkling Widget showing the runtime, VRAM, token limits, and Copilot sessions](docs/widget-details-preview.png)
+
+The screenshots show the widget rendered on Windows with sample data.
+
+## Install
+
+Build the installer using the instructions below, then run `dist\InklingWidget-Setup-0.1.0-x64.exe` on 64-bit Windows 10 or 11. Open **Inkling Widget** from the Start menu.
+
+The installer bundles Python and installs the widget for your account without administrator access. Logs and runtime state stay in `%LOCALAPPDATA%\InklingWidget\state` after uninstall.
+
+### Connect Inkling 2 Mini
+
+The model list works with supported runtimes that are already running. To start and stop Inkling 2 Mini from the widget, you need an existing Inkling installation with `start-inkling-rdna4.ps1`, `compact-tool-proxy.py`, `ie-serve.exe`, and your Copilot configuration at `%APPDATA%\Code\User\chatLanguageModels.json`. The Inkling launcher uses its own dependencies and model files.
+
+If your setup uses different paths, set these user environment variables and reopen the widget.
+
+| Variable | Default path |
 | --- | --- |
 | `INKLING_WIDGET_INKLING_DIR` | `G:\models\Inkling-2-Mini` |
 | `INKLING_WIDGET_ENGINE` | `G:\Programs\rdna4-amd-infer\bin\ie-serve.exe` |
 
-## Estructura del proyecto
+## Project layout
 
-| Carpeta | Contenido |
+| Folder | Contents |
 | --- | --- |
-| `widget/` | La interfaz WinForms y su manifiesto. |
-| `backend/` | El inventario, la telemetría y el control de Inkling en Python. |
-| `installer/` | Los scripts de compilación y la configuración del instalador. |
-| `tests/` | Las comprobaciones del backend y de la interfaz nativa. |
-| `docs/` | Las capturas de referencia. |
-| `dist/` | El instalador generado. |
-| `state/` | Los registros y el estado del widget al ejecutarlo desde el proyecto. |
+| `widget/` | WinForms interface and application manifest |
+| `backend/` | Model inventory, telemetry, and Inkling process control in Python |
+| `installer/` | Build scripts and Inno Setup configuration |
+| `tests/` | Backend and native UI checks |
+| `docs/` | Screenshots |
+| `dist/` | Generated installer |
+| `state/` | Logs and runtime state when running the widget from the project |
 
-`InklingWidget.exe` queda en la raíz para el acceso directo de escritorio existente. Para recompilarlo y ejecutar las comprobaciones básicas, usá estos comandos desde la raíz.
+## Build and test the widget
+
+Run these commands from the project root with Windows PowerShell and Python 3.14. The render check requires Pillow. The build writes `InklingWidget.exe` to the project root.
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\installer\build-widget.ps1
@@ -35,14 +53,12 @@ python -B -m unittest tests.check_copilot_activity tests.check_metric_continuity
 python -B -m tests.check_widget_render .\InklingWidget.exe .\dist\render-check
 ```
 
-La comprobación de capturas necesita Pillow en el Python de desarrollo.
+## Build the installer
 
-## Compilar el instalador
-
-En Windows, con [Inno Setup](https://jrsoftware.org/isdl.php) 6 o 7 y Windows PowerShell, ejecutá lo siguiente desde la carpeta del proyecto.
+With Windows PowerShell and Inno Setup 6 or 7 installed, run this command from the project root. [Download Inno Setup](https://jrsoftware.org/isdl.php)
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\installer\build-installer.ps1
 ```
 
-El script compila `widget/Dashboard.cs` con el compilador de .NET Framework de Windows, descarga y verifica el Python embebible, y deja el instalador en `dist`. Podés pasar `-Version`, `-InnoCompiler` con la ruta a `ISCC.exe` o `-PythonArchive` con el ZIP x64 oficial de Python 3.14.10 para una compilación sin descarga.
+The script compiles `widget/Dashboard.cs` with the Windows .NET Framework compiler, downloads and verifies the embeddable Python runtime, and writes the installer to `dist`. Use `-Version` to set the installer version, `-InnoCompiler` to supply the path to `ISCC.exe`, or `-PythonArchive` to build offline with the official Python 3.14.10 x64 embeddable ZIP.

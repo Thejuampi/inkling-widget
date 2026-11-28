@@ -1,19 +1,19 @@
-# Modelos locales
+# Local Models
 
 <!-- impeccable:product-schema 1 -->
 
-## Plataforma
+## Platform
 
-Widget flotante de escritorio en Windows. Interfaz WinForms nativa.
+A floating Windows desktop widget built with native WinForms controls.
 
-## Uso
+## Use
 
-El widget muestra los modelos que los motores locales confirman como cargados. El usuario puede seleccionar una instancia e inspeccionar su contexto y proceso. El control de encendido y apagado administra la instalación local de Inkling 2 Mini. Las métricas de Copilot siguen a la instancia observada.
+The widget shows the models that local inference runtimes report as loaded. Users can select an instance to inspect its context and process. The power control manages the local Inkling 2 Mini installation. Copilot metrics follow the monitored instance.
 
-## Criterios
+## Design criteria
 
-La vista compacta muestra estado, un control de encendido y apagado, contexto y velocidad. El presupuesto distingue la entrada de la reserva de salida. El proceso, la VRAM y las sesiones se consultan en Detalles. La velocidad durante el streaming se marca como aproximada y se reemplaza por la medición del motor al finalizar. La ventana y sus controles se dibujan de forma nativa sin un marco de Windows. La lista de sesiones usa métricas locales sin guardar mensajes o código.
+The compact view shows status, a power control, context usage, and throughput. The context budget distinguishes input from the output reserve. Details shows the process, VRAM, and sessions. Streaming throughput appears as an estimate and switches to the runtime's measurement when generation finishes. The widget uses native controls in a frameless window. The session list uses local metrics without storing messages or code.
 
-Cada unidad aparece junto al valor. Los rótulos y unidades son elementos fijos. El renderizado modifica los números cuando cambia el valor visible, y la telemetría se escribe cuando cambia el estado de una solicitud o una sesión.
+Each unit appears next to its value. Labels and units stay fixed as values update. The widget repaints numbers when their displayed values change. The backend writes telemetry when a request or session changes state.
 
-El backend posee el inventario, la selección y el estado de los procesos. Consulta las interfaces locales del motor y proyecta un mensaje de vista. El widget intercambia acciones y vistas por tuberías locales y se limita a dibujarlas. El pin de ventana ocupa un icono junto al encendido.
+The backend owns the model inventory, selection, and process state. It queries the local runtime interfaces and sends view data to the widget. The widget exchanges actions and view data with the backend over local pipes and draws the result. The window pin sits next to the power control.
