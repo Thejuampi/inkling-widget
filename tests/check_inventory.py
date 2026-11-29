@@ -1,20 +1,17 @@
 """Prove two local runtime instances travel through the backend view pipe."""
 
 import argparse
+from contextlib import closing
+from http.client import HTTPConnection, HTTPException
 import json
 from pathlib import Path
 from queue import Empty, Queue
 import socket
 import subprocess
-import sys
 import threading
 import time
 
-from backend import service
-from backend.inventory import RuntimeClient, Server
-
-
-ROOT = service.ROOT
+from .native_support import APP, ROOT
 
 
 def free_port():
@@ -39,8 +36,14 @@ def wait_ready(process, port):
     while time.monotonic() < deadline:
         if process.poll() is not None:
             raise RuntimeError(f'llama-server exited for port {port}: {process.returncode}')
-        if service.ready(port, 'health', 'status', 'ok'):
-            return
+        try:
+            with closing(HTTPConnection('127.0.0.1', port, timeout=0.45)) as client:
+                client.request('GET', '/health')
+                response = client.getresponse()
+                if response.status == 200 and json.load(response).get('status') == 'ok':
+                    return
+        except (OSError, HTTPException, ValueError):
+            pass
         time.sleep(0.2)
     raise TimeoutError(f'llama-server did not become ready on {port}')
 
@@ -57,28 +60,7 @@ def expect(queue, predicate, label):
     raise AssertionError(label)
 
 
-def check_loaded_adapters():
-    clients = {runtime: RuntimeClient(Server(1, 0, 1234, '127.0.0.1', runtime))
-               for runtime in ('llama.cpp', 'LM Studio', 'Ollama')}
-    llama = clients['llama.cpp']
-    llama.get = lambda path: {'data': [{'id': 'resident', 'status': {'value': 'loaded', 'args': ['-c', '4096']},
-                                       'memory': {'effective': {'n_ctx': 2048}}},
-                                       {'id': 'downloaded', 'status': {'value': 'unloaded'}},
-                                       {'id': 'sleeping', 'status': {'value': 'sleeping'}}]}
-    router, result = llama.loaded()
-    assert router and [(model.name, model.context) for model in result] == [('resident', 2048)]
-    lm = clients['LM Studio']
-    lm.get = lambda path: {'models': [{'key': 'resident', 'loaded_instances': [{'id': 'a'}, {'id': 'b'}]},
-                                     {'key': 'downloaded', 'loaded_instances': []}]}
-    assert len({model.key for model in lm.loaded()[1]}) == 2
-    ollama = clients['Ollama']
-    ollama.get = lambda path: {'models': [{'name': 'resident', 'size_vram': 16384, 'context_length': 2048}]}
-    model, = ollama.loaded()[1]
-    assert model.vram == 16384 and model.context == 2048
-
-
 def main(llama, llama_model, qwen_model):
-    check_loaded_adapters()
     children = []
     backend = None
     try:
@@ -86,9 +68,9 @@ def main(llama, llama_model, qwen_model):
             process, port = start_model(llama, model, name, tokens)
             children.append(process)
             wait_ready(process, port)
-        backend = subprocess.Popen([sys.executable, '-B', '-u', '-m', 'backend.dashboard_backend'],
+        backend = subprocess.Popen([str(APP), '--backend'],
                                    cwd=ROOT,
-                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding='ascii',
+                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding='utf-8',
                                    creationflags=subprocess.CREATE_NO_WINDOW)
         views = Queue()
 

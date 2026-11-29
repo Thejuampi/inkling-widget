@@ -13,3 +13,13 @@ jobs:
         with:
           persist-credentials: false
       - run: python3 -B scripts/check_publishable.py HEAD
+      - run: python3 -B scripts/check_runtime_boundary.py HEAD
+
+  native-backend:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - shell: powershell
+        run: .\tests\check-native.ps1

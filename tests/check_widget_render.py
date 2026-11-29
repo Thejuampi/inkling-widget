@@ -2,39 +2,36 @@
 
 import argparse
 from copy import deepcopy
-from datetime import datetime
 import json
 from pathlib import Path
 import subprocess
 
 from PIL import Image
 
-from .check_metric_continuity import MetricContinuity, request
-
-
 def snapshots(executable, destination):
-    probe = MetricContinuity()
-    probe.setUp()
-    probe.requests = [request(1, phase='done', prompt=40500, output=180, prefill_rate=4112, decode_rate=93.2,
-                              input_limit=106496, output_limit=24576),
-                      request(2)]
-    incoming = probe.dashboard.project()
+    incoming = {
+        'activity': 'Processing context', 'tone': 'ready', 'flow': 'input', 'compacting': False,
+        'input_hint': 'Processing context',
+        'power': {'label': 'Stop', 'enabled': True, 'accent': False, 'hint': 'Stop Inkling 2 Mini'},
+        'models': [{'key': 'inkling', 'label': 'Inkling 2 Mini', 'source': 'RDNA4'}],
+        'selected': 'inkling',
+        'context': {'heading': 'Last context', 'used': 40_680, 'total': 131_072, 'approximate': False,
+                    'input_limit': 106_496, 'output_limit': 24_576, 'bar_used': 40_500 / 131_072,
+                    'bar_boundary': 106_496 / 131_072, 'bar_generated': 180 / 131_072, 'bar_alert': False},
+        'rates': {'input': 4112, 'output': 93.2, 'approximate': False},
+        'details': {'runtime': 'RDNA4', 'pid': 24096, 'vram': 14.0},
+    }
     outgoing = deepcopy(incoming)
     outgoing.update(activity='Generating', flow='output')
     outgoing['context']['approximate'] = True
     outgoing['rates']['approximate'] = True
     compacting = deepcopy(outgoing)
     compacting.update(activity='Compacting context', compacting=True, input_hint='Compacting context')
-    probe.sessions = [
-        dict(id='a1b2c3d4', profile='Inkling · 128K', count=125, prompt=40_500,
-             updated=datetime(2026, 11, 27, 21, 9).timestamp()),
-        dict(id='b2c3d4e5', profile='Inkling · 128K', count=200, prompt=50_300,
-             updated=datetime(2026, 11, 27, 20, 39).timestamp()),
-    ]
-    probe.dashboard.details = True
     details = deepcopy(compacting)
-    details['details'] = probe.dashboard.project()['details']
-    details['details'].update(pid=24096, vram=14.0)
+    details['details'].update(sessions_title='Copilot sessions · 2', sessions=[
+        {'label': 'a1b2c3d4 · 128K · 125 requests · 40,500 tokens', 'time': 'Nov 27 21:09'},
+        {'label': 'b2c3d4e5 · 128K · 200 requests · 50,300 tokens', 'time': 'Nov 27 20:39'},
+    ])
     images = []
     for name, view in [('input', incoming), ('output', outgoing), ('compaction', compacting), ('details', details)]:
         fixture = destination / (name + '.json')

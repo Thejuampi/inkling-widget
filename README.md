@@ -18,25 +18,26 @@ The screenshots show the widget rendered on Windows with sample data.
 
 Build the installer using the instructions below, then run `dist\InklingWidget-Setup-0.1.0-x64.exe` on 64-bit Windows 10 or 11. Open **Inkling Widget** from the Start menu.
 
-The installer bundles Python and installs the widget for your account without administrator access. Logs and runtime state stay in `%LOCALAPPDATA%\InklingWidget\state` after uninstall.
+The installer puts the compiled C# widget and backend in one executable and installs it for your account without administrator access. Logs and runtime state stay in `%LOCALAPPDATA%\InklingWidget\state` after uninstall.
 
 ### Connect Inkling 2 Mini
 
-The model list works with supported runtimes that are already running. To start and stop Inkling 2 Mini from the widget, you need an existing Inkling installation with `start-inkling-rdna4.ps1`, `compact-tool-proxy.py`, `ie-serve.exe`, and your Copilot configuration at `%APPDATA%\Code\User\chatLanguageModels.json`. The Inkling launcher uses its own dependencies and model files.
+The model list works with supported runtimes that are already running. To start and stop Inkling 2 Mini from the widget, configure your existing `ie-serve.exe` and its model files. The built-in relay uses the **Local llama.cpp (compact tools)** group in `%APPDATA%\Code\User\chatLanguageModels.json`. The engine listens on loopback port 8090 and the relay listens on 8091.
 
-Set these Windows user environment variables to the absolute paths for your own installation, then reopen the widget.
+Set the following Windows user environment variables for your own installation, then reopen the widget. Use direct engine arguments or an existing launcher.
 
 | Variable | What to set |
 | --- | --- |
-| `INKLING_WIDGET_INKLING_DIR` | Directory containing the Inkling launcher and Copilot relay scripts |
 | `INKLING_WIDGET_ENGINE` | Full path to `ie-serve.exe` |
+| `INKLING_WIDGET_ENGINE_ARGUMENTS` | JSON array of argument strings for direct engine launch |
+| `INKLING_WIDGET_INKLING_DIR` | Directory containing `start-inkling-rdna4.ps1` when using an existing launcher |
 
 ## Project layout
 
 | Folder | Contents |
 | --- | --- |
 | `widget/` | WinForms interface and application manifest |
-| `backend/` | Model inventory, telemetry, and Inkling process control in Python |
+| `backend/` | Model inventory, telemetry, Inkling supervision, and Copilot relay in C# |
 | `installer/` | Build scripts and Inno Setup configuration |
 | `tests/` | Backend and native UI checks |
 | `docs/` | Screenshots |
@@ -45,11 +46,11 @@ Set these Windows user environment variables to the absolute paths for your own 
 
 ## Build and test the widget
 
-Run these commands from the project root with Windows PowerShell and Python 3.14. The render check requires Pillow. The build writes `InklingWidget.exe` to the project root.
+Run these commands from the project root with Windows PowerShell. The build writes `InklingWidget.exe` to the project root. Python and Pillow are used by the optional render check.
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\installer\build-widget.ps1
-python -B -m unittest tests.check_copilot_activity tests.check_metric_continuity
+powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\check-native.ps1
 python -B -m tests.check_widget_render .\InklingWidget.exe .\dist\render-check
 ```
 
@@ -64,6 +65,7 @@ Enable the repository's publication check after cloning.
 ```powershell
 git config core.hooksPath .githooks
 python -B scripts/check_publishable.py
+python -B scripts/check_runtime_boundary.py
 ```
 
 ## Build the installer
@@ -74,4 +76,4 @@ With Windows PowerShell and Inno Setup 6 or 7 installed, run this command from t
 powershell -NoProfile -ExecutionPolicy Bypass -File .\installer\build-installer.ps1
 ```
 
-The script compiles `widget/Dashboard.cs` with the Windows .NET Framework compiler, downloads and verifies the embeddable Python runtime, and writes the installer to `dist`. Use `-Version` to set the installer version, `-InnoCompiler` to supply the path to `ISCC.exe`, or `-PythonArchive` to build offline with the official Python 3.14.10 x64 embeddable ZIP.
+The script compiles the widget and backend with the Windows .NET Framework compiler and writes the installer to `dist`. Use `-Version` to set the installer version or `-InnoCompiler` to supply the path to `ISCC.exe`.

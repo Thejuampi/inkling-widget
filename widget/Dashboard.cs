@@ -7,6 +7,7 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Threading;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
@@ -14,17 +15,10 @@ using System.Windows.Forms;
 internal static class Program
 {
     internal static readonly string Root = AppDomain.CurrentDomain.BaseDirectory;
-    internal static readonly string BundledPython = Path.Combine(Root, "python", "python.exe");
-    private static readonly bool HasBundledPython = File.Exists(BundledPython);
-    internal static readonly string State = HasBundledPython
-        ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "InklingWidget", "state")
-        : Path.Combine(Root, "state");
+    internal static readonly string State = Environment.GetEnvironmentVariable("INKLING_WIDGET_STATE") ??
+        (File.Exists(Path.Combine(Root, "widget", "Dashboard.cs")) ? Path.Combine(Root, "state") :
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "InklingWidget", "state"));
     internal const string Title = "Local Models";
-
-    internal static string BackendPython()
-    {
-        return HasBundledPython ? BundledPython : "python.exe";
-    }
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern IntPtr FindWindow(string className, string title);
@@ -36,6 +30,28 @@ internal static class Program
     [STAThread]
     private static void Main(string[] args)
     {
+        if (args.Length > 0 && args[0] == "--backend")
+        {
+            try
+            {
+                var utf8 = new UTF8Encoding(false);
+                Console.SetIn(new StreamReader(Console.OpenStandardInput(), utf8));
+                Console.SetOut(new StreamWriter(Console.OpenStandardOutput(), utf8) { AutoFlush = true });
+                Console.SetError(new StreamWriter(Console.OpenStandardError(), utf8) { AutoFlush = true });
+                new WidgetBackend().Run(args.Length == 2 && args[1] == "--once");
+            }
+            catch (Exception error)
+            {
+                Console.Error.WriteLine(error);
+                Environment.ExitCode = 1;
+            }
+            return;
+        }
+        if (args.Length == 1 && args[0] == "--supervise")
+        {
+            InklingSupervisor.Supervise();
+            return;
+        }
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
         if ((args.Length == 2 || args.Length == 3) && (args[0] == "--snapshot" || args[0] == "--snapshot-details"))
@@ -645,10 +661,10 @@ internal sealed class Dashboard : Form
 
     private static ProcessStartInfo BackendStart(string args)
     {
-        var start = new ProcessStartInfo(Program.BackendPython(),
-            "-B -u -m backend.dashboard_backend " + args) {
+        var start = new ProcessStartInfo(Application.ExecutablePath, "--backend " + args) {
                 WorkingDirectory = Program.Root, UseShellExecute = false, CreateNoWindow = true,
-                RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true };
+                RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
+                StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8 };
         start.EnvironmentVariables["INKLING_WIDGET_STATE"] = Program.State;
         return start;
     }

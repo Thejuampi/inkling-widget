@@ -2,13 +2,34 @@
 
 from concurrent.futures import ThreadPoolExecutor
 import ctypes as ct
+from ctypes import wintypes as win
 from http.client import HTTPConnection
 import json
+import socket
 import subprocess
 import sys
 import time
 
-from backend import service
+from .native_support import APP, COPILOT_CONFIG, ROOT, STATE
+
+
+def listening(port):
+    with socket.socket() as probe:
+        probe.settimeout(0.45)
+        return probe.connect_ex(('127.0.0.1', port)) == 0
+
+
+def stop_supervisor():
+    kernel = ct.WinDLL('kernel32', use_last_error=True)
+    kernel.OpenEventW.argtypes = [win.DWORD, win.BOOL, win.LPCWSTR]
+    kernel.OpenEventW.restype = win.HANDLE
+    kernel.SetEvent.argtypes = kernel.CloseHandle.argtypes = [win.HANDLE]
+    handle = kernel.OpenEventW(2, False, r'Local\InklingWidget.Stop')
+    if handle:
+        try:
+            assert kernel.SetEvent(handle)
+        finally:
+            kernel.CloseHandle(handle)
 
 
 def eventually(check, timeout):
@@ -23,7 +44,7 @@ def eventually(check, timeout):
 
 def read(name):
     try:
-        return json.loads((service.STATE / name).read_text(encoding='utf-8'))
+        return json.loads((STATE / name).read_text(encoding='utf-8'))
     except (OSError, ValueError):
         return {}
 
@@ -48,7 +69,7 @@ def chat(key, payload):
 
 
 def sample_running_model():
-    groups = json.loads(service.CONFIG.read_text(encoding='utf-8-sig'))
+    groups = json.loads(COPILOT_CONFIG.read_text(encoding='utf-8-sig'))
     key = next(group['apiKey'] for group in groups if group.get('name') == 'Local llama.cpp (compact tools)')
     payload = dict(model='inkling-2-mini-74k', stream=True, stream_options={'include_usage': True},
                    max_completion_tokens=128, temperature=0,
@@ -57,19 +78,17 @@ def sample_running_model():
 
 
 def main():
-    assert not service.listener_pid(8090) and not service.listener_pid(8091), 'Inkling already active'
-    service.STATE.mkdir(exist_ok=True)
-    worker = subprocess.Popen([sys.executable, '-B', '-m', 'backend.service', 'run'], cwd=service.ROOT)
-    open_event = service.win_function(service.kernel, 'OpenEventW', service.win.HANDLE,
-                                      service.win.DWORD, service.win.BOOL, service.win.LPCWSTR)
-    set_event = service.win_function(service.kernel, 'SetEvent', service.win.BOOL, service.win.HANDLE)
+    assert not listening(8090) and not listening(8091), 'Inkling already active'
+    STATE.mkdir(parents=True, exist_ok=True)
+    worker = subprocess.Popen([str(APP), '--supervise'], cwd=ROOT)
     try:
-        eventually(lambda: service.listener_pid(8090) or worker.poll() is not None, 105)
+        eventually(lambda: listening(8090) or worker.poll() is not None, 105)
         assert worker.poll() is None, read('runtime.json')
         running = eventually(lambda: (state if (state := read('runtime.json')).get('state') == 'running' else None), 5)
-        assert running['pid'] == service.listener_pid(8090)
+        view = json.loads(subprocess.check_output([str(APP), '--backend', '--once'], stdin=subprocess.DEVNULL, encoding='utf-8'))
+        assert running['pid'] == view['details']['pid']
         print('Model and relay ready. PID', running['pid'], flush=True)
-        groups = json.loads(service.CONFIG.read_text(encoding='utf-8-sig'))
+        groups = json.loads(COPILOT_CONFIG.read_text(encoding='utf-8-sig'))
         key = next(group['apiKey'] for group in groups if group.get('name') == 'Local llama.cpp (compact tools)')
         notes = '\n'.join(f'{line}. Read this synthetic note about testing a local application.' for line in range(700))
         payload = dict(model='inkling-2-mini-74k', stream=True, stream_options={'include_usage': True},
@@ -101,23 +120,19 @@ def main():
         assert first['prompt'] == usage['prompt_tokens'] and first['output'] == usage['completion_tokens']
         assert first['prefill_rate'] > 0 and first['decode_rate'] > 0 and first['first_ms'] > 0
         print('Exact usage, profile limits, timing and two distinct sessions verified.', flush=True)
-        path = service.STATE / 'telemetry.json'
+        path = STATE / 'telemetry.json'
         last_change = path.stat().st_mtime_ns
         time.sleep(1.15)
         assert path.stat().st_mtime_ns == last_change, 'unchanged telemetry was rewritten'
         print('The relay did not rewrite unchanged telemetry while idle.', flush=True)
     finally:
-        signal = open_event(2, False, service.EVENT_NAME)
-        if signal:
-            try:
-                assert set_event(signal)
-            finally:
-                service.close(signal)
+        if worker.poll() is None:
+            stop_supervisor()
         try:
             worker.wait(timeout=15)
         except subprocess.TimeoutExpired:
             worker.kill()
-        eventually(lambda: not service.listener_pid(8090) and not service.listener_pid(8091), 10)
+        eventually(lambda: not listening(8090) and not listening(8091), 10)
         print('Model and relay stopped, both ports released.', flush=True)
 
 
