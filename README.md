@@ -64,8 +64,7 @@ Enable the repository's publication check after cloning.
 
 ```powershell
 git config core.hooksPath .githooks
-python -B scripts/check_publishable.py
-python -B scripts/check_runtime_boundary.py
+python -B scripts/check_outgoing.py --base origin/main
 ```
 
 ## Build the installer
