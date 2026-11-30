@@ -10,8 +10,9 @@ using System.Threading;
 
 using Json = System.Collections.Generic.Dictionary<string, object>;
 
-internal sealed class CopilotRelay : IDisposable
+internal sealed class InferenceRelay : IDisposable
 {
+    internal const string Copilot = "Copilot", OpenCode = "OpenCode";
     private const string ChatRoute = "/v1/chat/completions", EngineModel = "inkling-2-mini";
     private const int MaximumBody = 16 * 1024 * 1024, MaximumHeaders = 16 * 1024;
     private readonly TcpListener listener = new TcpListener(IPAddress.Loopback, InklingSupervisor.RelayPort);
@@ -21,22 +22,25 @@ internal sealed class CopilotRelay : IDisposable
     private readonly RelayMetrics metrics = new RelayMetrics();
     private bool stopped;
 
-    internal CopilotRelay()
+    internal InferenceRelay()
     {
-        if (!File.Exists(InklingSupervisor.CopilotConfig))
-            throw new InvalidOperationException("The VS Code Copilot model configuration is missing.");
-        string config = File.ReadAllText(InklingSupervisor.CopilotConfig);
-        object entries;
-        try { entries = Wire.Parse(config); }
-        catch (ArgumentException) { throw new InvalidOperationException("The VS Code Copilot model configuration is invalid JSON."); }
-        catch (InvalidOperationException) { throw new InvalidOperationException("The VS Code Copilot model configuration is invalid JSON."); }
-        Json group = Wire.Rows(entries).FirstOrDefault(row => Wire.Text(row, "name") == CopilotActivity.GroupName);
-        key = Wire.Text(group, "apiKey");
+        Json group = null;
+        if (File.Exists(InklingSupervisor.CopilotConfig))
+        {
+            string config = File.ReadAllText(InklingSupervisor.CopilotConfig);
+            object entries;
+            try { entries = Wire.Parse(config); }
+            catch (ArgumentException) { throw new InvalidOperationException("The VS Code Copilot model configuration is invalid JSON."); }
+            catch (InvalidOperationException) { throw new InvalidOperationException("The VS Code Copilot model configuration is invalid JSON."); }
+            group = Wire.Rows(entries).FirstOrDefault(row => Wire.Text(row, "name") == CopilotActivity.GroupName);
+        }
+        string existingKey = Wire.Text(group, "apiKey");
+        key = existingKey != null && existingKey.Length >= 32 ? existingKey :
+            Environment.GetEnvironmentVariable("INKLING_WIDGET_RELAY_KEY");
         if (key == null || key.Length < 32)
-            throw new InvalidOperationException("The Copilot compact tools endpoint needs a configured API key.");
+            throw new InvalidOperationException("Set INKLING_WIDGET_RELAY_KEY or configure the Copilot compact tools API key.");
         profiles = Wire.Rows(group, "models").Where(row => !String.IsNullOrWhiteSpace(Wire.Text(row, "id")))
             .GroupBy(row => Wire.Text(row, "id")).ToDictionary(rows => rows.Key, rows => rows.Last());
-        if (profiles.Count == 0) throw new InvalidOperationException("The Copilot compact tools group has no model profiles.");
         listener.Start(32);
         new Thread(Accept) { IsBackground = true }.Start();
     }
@@ -97,6 +101,27 @@ internal sealed class CopilotRelay : IDisposable
     {
         string value;
         return headers.TryGetValue(name, out value) ? value : "";
+    }
+
+    internal static string Identify(Dictionary<string, string> headers, out string session)
+    {
+        session = Header(headers, "X-OpenCode-Session-Id");
+        if (session.Length != 0 || Header(headers, "User-Agent").StartsWith("opencode/", StringComparison.OrdinalIgnoreCase))
+        {
+            if (session.Length == 0) session = Header(headers, "X-Session-Id");
+            return OpenCode;
+        }
+        session = Header(headers, "X-Copilot-Session-Id");
+        if (session.Length == 0) session = Header(headers, "X-Session-Id");
+        return Copilot;
+    }
+
+    internal static void RequestUsage(Json payload)
+    {
+        if (!Object.Equals(Wire.Get(payload, "stream"), true)) return;
+        Json options = Wire.Child(payload, "stream_options") ?? new Json();
+        options["include_usage"] = true;
+        payload["stream_options"] = options;
     }
 
     private static bool KeyMatches(string actual, string expected)
@@ -184,17 +209,20 @@ internal sealed class CopilotRelay : IDisposable
         Json payload = Wire.ParseObject(Encoding.UTF8.GetString(body));
         string model = Wire.Text(payload, "model");
         Json profile;
-        if (model == null || !profiles.TryGetValue(model, out profile))
+        if (model == null || model != EngineModel && !profiles.ContainsKey(model))
         {
             Error(stream, 400, "Unknown Inkling model profile.");
             return;
         }
-        string session = Header(headers, "X-Copilot-Session-Id");
-        if (session.Length == 0) session = Header(headers, "X-Session-Id");
-        RelayMetrics.Request sample = metrics.Begin(payload, profile, session.Length == 0 ? null : session);
+        if (!profiles.TryGetValue(model, out profile))
+            profile = Wire.Map("name", "Inkling 2 Mini · 256K", "maxInputTokens", 237568, "maxOutputTokens", 24576);
+        string session;
+        string source = Identify(headers, out session);
+        if (source == OpenCode) RequestUsage(payload);
+        RelayMetrics.Request sample = metrics.Begin(payload, profile, source, session.Length == 0 ? null : session);
         try
         {
-            var tools = new CopilotTools(payload);
+            var tools = source == Copilot ? new CopilotTools(payload) : null;
             payload["model"] = EngineModel;
             Forward(stream, payload, model, tools, sample);
         }
@@ -256,7 +284,8 @@ internal sealed class CopilotRelay : IDisposable
                 {
                     ResponseHeaders(downstream, (int)response.StatusCode, type);
                     headersSent = true;
-                    foreach (string line in tools.FormatStream(Lines(incoming)))
+                    IEnumerable<string> lines = Lines(incoming);
+                    foreach (string line in tools == null ? lines : tools.FormatStream(lines))
                     {
                         Json item = line.StartsWith("data: {", StringComparison.Ordinal) ? Wire.ParseObject(line.Substring(6)) : null;
                         metrics.Observe(sample, item);
@@ -275,7 +304,7 @@ internal sealed class CopilotRelay : IDisposable
                     Json item = Wire.ParseObject(content);
                     if (item != null)
                     {
-                        tools.FormatResponse(item);
+                        if (tools != null) tools.FormatResponse(item);
                         if (model != EngineModel && Wire.Text(item, "model") == EngineModel) item["model"] = model;
                         metrics.Observe(sample, item);
                         content = Wire.Serializer().Serialize(item);

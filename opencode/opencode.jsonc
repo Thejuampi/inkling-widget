@@ -1,0 +1,43 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "inkling-local/inkling-2-mini",
+  "default_agent": "inkling-minimal",
+  "providers": {
+    "inkling-local": {
+      "name": "Inkling Widget",
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": {
+        "baseURL": "http://127.0.0.1:8091/v1",
+        "apiKey": "{file:~/.config/opencode/.inkling-relay-key}"
+      },
+      "models": {
+        "inkling-2-mini": {
+          "name": "Inkling 2 Mini",
+          "capabilities": { "tools": true, "input": ["text"], "output": ["text"] },
+          "limit": { "context": 262144, "input": 237568, "output": 24576 }
+        }
+      }
+    }
+  },
+  "agents": {
+    "inkling-minimal": {
+      "description": "Inkling Minimal",
+      "mode": "primary",
+      "model": "inkling-local/inkling-2-mini",
+      "system": "Work on the user's request and follow the repository instructions. Search narrowly and read relevant line ranges. Use the built-in tools to inspect and edit files. Use the shell for builds and tests and ask a question when the user must decide. Stop when you have enough evidence and report what you verified.",
+      "permissions": [
+        { "action": "*", "resource": "*", "effect": "deny" },
+        { "action": "read", "resource": "*", "effect": "allow" },
+        { "action": "read", "resource": "*.env", "effect": "ask" },
+        { "action": "read", "resource": "*.env.*", "effect": "ask" },
+        { "action": "read", "resource": "*.env.example", "effect": "allow" },
+        { "action": "glob", "resource": "*", "effect": "allow" },
+        { "action": "grep", "resource": "*", "effect": "allow" },
+        { "action": "edit", "resource": "*", "effect": "allow" },
+        { "action": "shell", "resource": "*", "effect": "ask" },
+        { "action": "question", "resource": "*", "effect": "allow" },
+        { "action": "external_directory", "resource": "*", "effect": "ask" }
+      ]
+    }
+  }
+}

@@ -28,7 +28,7 @@ def snapshots(executable, destination):
     compacting = deepcopy(outgoing)
     compacting.update(activity='Compacting context', compacting=True, input_hint='Compacting context')
     details = deepcopy(compacting)
-    details['details'].update(sessions_title='Copilot sessions · 2', sessions=[
+    details['details'].update(sessions_title='Sessions · 2', sessions=[
         {'label': 'a1b2c3d4 · 128K · 125 requests · 40,500 tokens', 'time': 'Nov 27 21:09'},
         {'label': 'b2c3d4e5 · 128K · 200 requests · 50,300 tokens', 'time': 'Nov 27 20:39'},
     ])

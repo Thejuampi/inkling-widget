@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
@@ -89,9 +90,17 @@ internal static class BackendChecks
         Expect(Wire.Child(view, "rates"), "output", 83.0);
         Expect(Wire.Child(view, "rates"), "approximate", false);
         widget.Command(Wire.Map("action", "details", "open", true));
-        telemetry["sessions"] = new[] { Wire.Map("id", "fixture", "profile", "Inkling · 128K", "count", 1, "prompt", 192183) };
+        telemetry["sessions"] = new[] { Wire.Map("id", "fixture", "profile", "Inkling · 128K", "count", 1, "prompt", 192183,
+            "client", InferenceRelay.OpenCode) };
         Json entry = Wire.Rows(Wire.Child(widget.Project(), "details"), "sessions").Single();
-        Expect(entry, "label", "fixture · 128K · 1 request · 192,183 tokens");
+        Expect(entry, "label", "OpenCode · fixture · 128K · 1 request · 192,183 tokens");
+        Json openCode = Request(3, "prefill", 3600);
+        openCode["client"] = InferenceRelay.OpenCode;
+        telemetry["requests"] = new[] { openCode };
+        widget.Compaction = Tuple.Create(true, (int?)191);
+        view = widget.Project();
+        Expect(view, "compacting", false);
+        Expect(view, "input_hint", "Processing context");
         widget.Command(Wire.Map("action", "select", "key", "two"));
         view = widget.Project();
         Expect(Wire.Child(view, "rates"), "output", null);
@@ -128,6 +137,32 @@ internal static class BackendChecks
 
     private static void RelayChecks()
     {
+        string session;
+        var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) {
+            { "x-opencode-session-id", "opencode-id" }, { "X-Session-Id", "common-id" }
+        };
+        Check(InferenceRelay.Identify(headers, out session) == InferenceRelay.OpenCode && session == "opencode-id",
+            "Use OpenCode's native session header in preference to the compatibility header.");
+        headers.Remove("x-opencode-session-id");
+        headers["User-Agent"] = "opencode/1.19.4";
+        Check(InferenceRelay.Identify(headers, out session) == InferenceRelay.OpenCode && session == "common-id",
+            "OpenCode can send its session through the compatibility header.");
+        headers.Remove("User-Agent");
+        Check(InferenceRelay.Identify(headers, out session) == InferenceRelay.Copilot && session == "common-id",
+            "Keep identifying existing Copilot requests.");
+        var metrics = new RelayMetrics();
+        RelayMetrics.Request openCode = metrics.Begin(new Json(), new Json(), InferenceRelay.OpenCode, session);
+        RelayMetrics.Request copilot = metrics.Begin(new Json(), new Json(), InferenceRelay.Copilot, session);
+        Check(!Object.Equals(openCode.Values["session"], copilot.Values["session"]),
+            "A session identifier reused across clients must create two telemetry sessions.");
+        Json openCodeRequest = Wire.Map("stream", true, "stream_options", Wire.Map("custom_option", "keep"));
+        InferenceRelay.RequestUsage(openCodeRequest);
+        Expect(Wire.Child(openCodeRequest, "stream_options"), "include_usage", true);
+        Expect(Wire.Child(openCodeRequest, "stream_options"), "custom_option", "keep");
+        Json bufferedRequest = new Json();
+        InferenceRelay.RequestUsage(bufferedRequest);
+        Expect(bufferedRequest, "stream_options", null);
+
         Json questionSchema = Wire.Map("message", Wire.Map("type", "string"), "requestedSchema", Wire.Map("type", "object"));
         Json tasks = Wire.Map("name", Wire.Map("type", "string"), "description", Wire.Map("type", "string"),
             "prompt", Wire.Map("type", "string"), "agent_type", Wire.Map("type", "string", "enum", new[] { "code-review" }));
@@ -158,13 +193,35 @@ internal static class BackendChecks
         Check(frames.Any(item => item.Contains("task-")), "A streamed review task must include the required name.");
     }
 
+    private static void OpenCodeProfileChecks(string path)
+    {
+        Json config = Wire.ParseObject(File.ReadAllText(path));
+        string id = Wire.Text(config, "default_agent"), model = Wire.Text(config, "model");
+        Check(id == "inkling-minimal" && model == "inkling-local/inkling-2-mini",
+            "The native Desktop profile must select Inkling for new sessions.");
+        Json agent = Wire.Child(Wire.Child(config, "agents"), id);
+        Expect(agent, "mode", "primary");
+        Expect(agent, "model", model);
+        Check(!String.IsNullOrWhiteSpace(Wire.Text(agent, "system")), "The native agent needs its compact system prompt.");
+        Json provider = Wire.Child(Wire.Child(config, "providers"), "inkling-local");
+        Expect(Wire.Child(provider, "settings"), "baseURL", "http://127.0.0.1:" + InklingSupervisor.RelayPort + "/v1");
+        Check((Wire.Text(Wire.Child(provider, "settings"), "apiKey") ?? "").StartsWith("{file:", StringComparison.Ordinal),
+            "The native profile must refer to a local credential file.");
+        Json limits = Wire.Child(Wire.Child(Wire.Child(provider, "models"), "inkling-2-mini"), "limit");
+        Check(Wire.Integer(limits, "input") + Wire.Integer(limits, "output") == Wire.Integer(limits, "context") &&
+            Wire.Integer(limits, "output") == 24576, "The native profile must preserve the output reserve.");
+        Check(Wire.Rows(agent, "permissions").Any(rule => Wire.Text(rule, "action") == "shell" &&
+            Wire.Text(rule, "effect") == "ask"), "The native profile must ask before running a shell command.");
+    }
+
     private static void Main(string[] args)
     {
-        if (args.Length != 1) throw new ArgumentException("Pass an isolated test directory.");
+        if (args.Length != 2) throw new ArgumentException("Pass an isolated test directory and the native OpenCode profile.");
         AdapterChecks();
         ProjectionChecks();
         CopilotChecks(args[0]);
         RelayChecks();
+        OpenCodeProfileChecks(args[1]);
         Console.WriteLine("Native backend checks passed.");
     }
 }

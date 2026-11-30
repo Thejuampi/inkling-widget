@@ -7,7 +7,7 @@ $build = Join-Path $project 'installer\build-widget.ps1'
 try {
     $checks = Join-Path $temp 'BackendChecks.exe'
     & $build -BackendChecks -OutputPath $checks
-    & $checks $temp
+    & $checks $temp (Join-Path $project 'opencode\opencode.jsonc')
     if ($LASTEXITCODE -ne 0) { throw 'Native backend checks failed.' }
 
     $isolated = (New-Item -ItemType Directory -Path (Join-Path $temp 'standalone')).FullName

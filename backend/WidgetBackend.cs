@@ -175,7 +175,9 @@ internal sealed class WidgetBackend
         if (index >= 0) profile = profile.Substring(index + 3);
         long count = Wire.Integer(session, "count") ?? 0;
         double? prompt = Wire.Number(session, "prompt");
-        string label = Wire.Text(session, "id") + " · " + profile + " · " + count +
+        string client = Wire.Text(session, "client");
+        string label = (String.IsNullOrEmpty(client) ? "" : client + " · ") +
+            Wire.Text(session, "id") + " · " + profile + " · " + count +
             (count == 1 ? " request · " : " requests · ") +
             (prompt.HasValue ? prompt.Value.ToString("N0", CultureInfo.InvariantCulture) : "—") + " tokens";
         double? updated = Wire.Number(session, "updated");
@@ -222,10 +224,12 @@ internal sealed class WidgetBackend
             bool incoming = active.Any(row => Wire.Text(row, "phase") != "decode");
             bool outgoing = active.Any(row => Wire.Text(row, "phase") == "decode");
             flow = incoming ? (outgoing ? "both" : "input") : outgoing ? "output" : null;
-            compacting = Compaction.Item1;
+            bool openCodeActive = Wire.Text(latestActive, "client") == InferenceRelay.OpenCode;
+            compacting = !openCodeActive && Compaction.Item1;
             if (compacting) hint = "Compacting context";
             else if (incoming) hint = outgoing ? "Input queued" : "Processing context";
-            else if (Compaction.Item2.HasValue)
+            else if (Wire.Text(latestActive ?? requests.LastOrDefault(), "client") != InferenceRelay.OpenCode &&
+                Compaction.Item2.HasValue)
             {
                 int seconds = Compaction.Item2.Value;
                 hint = "Last compaction · " + (seconds < 60 ? seconds + " s" :
@@ -236,7 +240,7 @@ internal sealed class WidgetBackend
         }
         else
         {
-            activity = model == null ? "No models loaded" : "No Copilot telemetry";
+            activity = model == null ? "No models loaded" : "No client telemetry";
             tone = "muted";
         }
         double? inputLimit = Wire.Number(latest, "input_limit"), outputLimit = Wire.Number(latest, "output_limit");
@@ -265,9 +269,9 @@ internal sealed class WidgetBackend
                 "approximate", !exact.HasValue && estimated.HasValue),
             "details", Wire.Map("runtime", model == null ? "—" : model.Server.Runtime,
                 "pid", model == null ? (int?)null : model.Server.Pid, "vram", vram / 1073741824.0,
-                "sessions_title", sessions.Length == 0 ? "Copilot sessions" : "Copilot sessions · " + sessions.Length,
-                "empty", model != null && !observed ? "No Copilot sessions observed for this model." :
-                    "Use the model in Copilot to see sessions here.",
+                "sessions_title", sessions.Length == 0 ? "Sessions" : "Sessions · " + sessions.Length,
+                "empty", model != null && !observed ? "No sessions observed for this model." :
+                    "Use the model in Copilot or OpenCode to see sessions here.",
                 "sessions", sessions.Take(3).Select(SessionView).ToArray()));
     }
 

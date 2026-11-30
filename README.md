@@ -1,6 +1,6 @@
 # Inkling Widget
 
-Inkling Widget is a native Windows desktop widget for local inference. See which models are loaded in RDNA4, llama.cpp, Ollama, and LM Studio. For a monitored Inkling 2 Mini instance, the widget shows context usage, input and output throughput, and Copilot session activity.
+Inkling Widget is a native Windows desktop widget for local inference. See which models are loaded in RDNA4, llama.cpp, Ollama, and LM Studio. For a monitored Inkling 2 Mini instance, the widget shows context usage, input and output throughput, and activity from Copilot and OpenCode sessions.
 
 ## Screenshots
 
@@ -22,7 +22,7 @@ The installer puts the compiled C# widget and backend in one executable and inst
 
 ### Connect Inkling 2 Mini
 
-The model list works with supported runtimes that are already running. To start and stop Inkling 2 Mini from the widget, configure your existing `ie-serve.exe` and its model files. The built-in relay uses the **Local llama.cpp (compact tools)** group in `%APPDATA%\Code\User\chatLanguageModels.json`. The engine listens on loopback port 8090 and the relay listens on 8091.
+The model list works with supported runtimes that are already running. To start and stop Inkling 2 Mini from the widget, configure your existing `ie-serve.exe` and its model files. The engine listens on loopback port 8090 and the relay listens on 8091. The relay uses the API key from the **Local llama.cpp (compact tools)** group in `%APPDATA%\Code\User\chatLanguageModels.json`, or `INKLING_WIDGET_RELAY_KEY` if that group has no key. Use a random key of at least 32 characters.
 
 Set the following Windows user environment variables for your own installation, then reopen the widget. Use direct engine arguments or an existing launcher.
 
@@ -32,13 +32,22 @@ Set the following Windows user environment variables for your own installation, 
 | `INKLING_WIDGET_ENGINE_ARGUMENTS` | JSON array of argument strings for direct engine launch |
 | `INKLING_WIDGET_INKLING_DIR` | Directory containing `start-inkling-rdna4.ps1` when using an existing launcher |
 
+### OpenCode Desktop
+
+Open **OpenCode** from the Start menu or desktop shortcut. In a new session, choose **inkling-minimal** from the native agent picker. The bundled configuration makes **inkling-minimal** and **Inkling 2 Mini** the defaults for new sessions where the project has no override. OpenCode sessions appear alongside Copilot sessions under **Details** in the widget. Turn on Inkling in the widget when the engine is off.
+
+For first-time setup, copy [opencode/opencode.jsonc](opencode/opencode.jsonc) to `~/.config/opencode/opencode.jsonc` or merge its entries into that file. Put the widget's local relay key in `~/.config/opencode/.inkling-relay-key`. This works with OpenCode Desktop 2 and its normal session store.
+
+The agent keeps project instructions and native reading, search, editing, terminal, and question tools. Terminal commands require approval. The model provides a 256K context window with 24K reserved for output. Initial token usage varies with the project instructions and first message.
+
 ## Project layout
 
 | Folder | Contents |
 | --- | --- |
 | `widget/` | WinForms interface and application manifest |
-| `backend/` | Model inventory, telemetry, Inkling supervision, and Copilot relay in C# |
+| `backend/` | Model inventory, telemetry, Inkling supervision, and inference relay in C# |
 | `installer/` | Build scripts and Inno Setup configuration |
+| `opencode/` | Native OpenCode Desktop profile |
 | `tests/` | Backend and native UI checks |
 | `docs/` | Screenshots |
 | `dist/` | Generated installer |

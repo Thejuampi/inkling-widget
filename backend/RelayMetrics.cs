@@ -31,27 +31,27 @@ internal sealed class RelayMetrics
         using (RandomNumberGenerator random = RandomNumberGenerator.Create()) random.GetBytes(salt);
     }
 
-    private string SessionId(string header, Json payload)
+    private string SessionId(string client, string header, Json payload)
     {
         object identity = header;
         if (identity == null)
             identity = Wire.Get(Wire.Rows(payload, "messages").FirstOrDefault(row => Wire.Text(row, "role") == "user"), "content");
         if (identity == null || Object.Equals(identity, "")) return null;
         using (var hash = new HMACSHA256(salt))
-            return BitConverter.ToString(hash.ComputeHash(Encoding.UTF8.GetBytes(Wire.Serializer().Serialize(identity))), 0, 4)
+            return BitConverter.ToString(hash.ComputeHash(Encoding.UTF8.GetBytes(client + ":" + Wire.Serializer().Serialize(identity))), 0, 4)
                 .Replace("-", "").ToLowerInvariant();
     }
 
-    internal Request Begin(Json payload, Json profile, string header)
+    internal Request Begin(Json payload, Json profile, string client, string header)
     {
-        string sessionId = SessionId(header, payload);
+        string sessionId = SessionId(client, header, payload);
         double now = WidgetBackend.Timestamp();
         long offset;
         try { offset = new FileInfo(InklingSupervisor.EngineLog).Length; }
         catch (IOException) { offset = 0; }
         var request = new Request { LogOffset = offset, Values = Wire.Map(
             "profile", Wire.Text(profile, "name"), "input_limit", Wire.Integer(profile, "maxInputTokens"),
-            "output_limit", Wire.Integer(profile, "maxOutputTokens"), "session", sessionId,
+            "output_limit", Wire.Integer(profile, "maxOutputTokens"), "session", sessionId, "client", client,
             "phase", "prefill", "started", now, "chunks", 0, "prompt", null, "output", null) };
         lock (gate)
         {
@@ -60,7 +60,7 @@ internal sealed class RelayMetrics
             {
                 Json session;
                 if (!sessions.TryGetValue(sessionId, out session))
-                    sessions[sessionId] = session = Wire.Map("id", sessionId, "count", 0);
+                    sessions[sessionId] = session = Wire.Map("id", sessionId, "count", 0, "client", client);
                 session["profile"] = request.Values["profile"];
                 session["updated"] = now;
                 session["count"] = (Wire.Integer(session, "count") ?? 0) + 1;

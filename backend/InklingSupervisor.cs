@@ -224,7 +224,7 @@ internal static class InklingSupervisor
                 StateFiles.Publish("telemetry.json", Wire.Map("requests", new object[0], "sessions", new object[0]));
                 job = CreateJob();
                 using (var log = new StreamWriter(new FileStream(EngineLog, FileMode.Create, FileAccess.Write, FileShare.ReadWrite)) { AutoFlush = true })
-                using (var relay = new CopilotRelay())
+                using (var relay = new InferenceRelay())
                 {
                     try
                     {

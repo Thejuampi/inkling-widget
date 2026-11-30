@@ -105,9 +105,9 @@ Wait-For { !([WidgetControlTest]::GetWindowLongPtr($widget.MainWindowHandle, -20
 Invoke-Button 'Always on top'
 Wait-For { ([WidgetControlTest]::GetWindowLongPtr($widget.MainWindowHandle, -20).ToInt64() -band 8) } 5 'always on top to turn on' | Out-Null
 Write-Output 'The pin toggles Always on top.'
-if (Find-Control 'Copilot sessions') { throw 'Sessions should be hidden when the widget opens.' }
+if (Find-Control 'Sessions') { throw 'Sessions should be hidden when the widget opens.' }
 Invoke-Button 'Details'
-Wait-For { ($window.Current.BoundingRectangle.Height -gt $compact) -and (Find-Control 'Copilot sessions') } 5 'the details view' | Out-Null
+Wait-For { ($window.Current.BoundingRectangle.Height -gt $compact) -and (Find-Control 'Sessions') } 5 'the details view' | Out-Null
 Invoke-Button 'Hide details'
 Wait-For { $window.Current.BoundingRectangle.Height -eq $compact } 5 'the compact view' | Out-Null
 Write-Output 'The native Details button opens and closes the details view.'

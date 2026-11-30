@@ -209,8 +209,8 @@ internal sealed class Dashboard : Form
         AddInline(reserve, "tokens", 9f, 0, Muted);
         detailControls.Add(limits);
         detailControls.Add(reserve);
-        sessionTitle = AddLabel("Copilot sessions", 20, detailsTop + 56, 245, 20, 10f, TextColor, true);
-        empty = AddLabel("Use the model in Copilot to see sessions here.", 20, detailsTop + 80, 350, 21, 9f, Muted);
+        sessionTitle = AddLabel("Sessions", 20, detailsTop + 56, 245, 20, 10f, TextColor, true);
+        empty = AddLabel("Use the model in Copilot or OpenCode to see sessions here.", 20, detailsTop + 80, 350, 21, 9f, Muted);
         logs = AddButton("Logs", 286, detailsTop + 54, 84, 23, false, true);
         logs.Click += delegate { Directory.CreateDirectory(Program.State); Process.Start("explorer.exe", Quote(Program.State)); };
         detailControls.AddRange(new Control[] { sessionTitle, logs });
@@ -809,8 +809,8 @@ internal sealed class Dashboard : Form
     {
         var rows = Get(details, "sessions") as object[];
         int count = rows == null ? 0 : rows.Length;
-        SetText(sessionTitle, Str(details, "sessions_title", "Copilot sessions"));
-        SetText(empty, Str(details, "empty", "Use the model in Copilot to see sessions here."));
+        SetText(sessionTitle, Str(details, "sessions_title", "Sessions"));
+        SetText(empty, Str(details, "empty", "Use the model in Copilot or OpenCode to see sessions here."));
         for (int i = 0; i < sessionRows.Length; i++)
         {
             var value = i < count ? rows[i] : null;
