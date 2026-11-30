@@ -14,7 +14,15 @@
         "inkling-2-mini": {
           "name": "Inkling 2 Mini",
           "capabilities": { "tools": true, "input": ["text"], "output": ["text"] },
-          "limit": { "context": 262144, "input": 237568, "output": 24576 }
+          "limit": { "context": 262144, "input": 237568, "output": 24576 },
+          "variants": [
+            { "id": "none", "body": { "reasoning_effort": "none" } },
+            { "id": "minimal", "body": { "reasoning_effort": "minimal" } },
+            { "id": "low", "body": { "reasoning_effort": "low" } },
+            { "id": "medium", "body": { "reasoning_effort": "medium" } },
+            { "id": "high", "body": { "reasoning_effort": "high" } },
+            { "id": "xhigh", "body": { "reasoning_effort": "xhigh" } }
+          ]
         }
       }
     }

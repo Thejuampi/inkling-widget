@@ -52,7 +52,7 @@ internal sealed class StateFiles
 
 internal sealed class WidgetBackend
 {
-    private static readonly string[] ActivityFields = { "activity", "tone", "flow", "compacting", "input_hint" };
+    private static readonly string[] ActivityFields = { "activity", "tone", "input_phase", "output_active", "input_hint" };
     private static readonly DateTime Epoch = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc);
     private readonly RuntimeInventory inventory = new RuntimeInventory();
     private readonly Func<string, Json> readState;
@@ -196,19 +196,22 @@ internal sealed class WidgetBackend
         Json telemetry = observed ? readState("telemetry.json") : null;
         Json[] requests = Wire.Rows(telemetry, "requests").ToArray();
         Json[] active = requests.Where(row => Wire.Text(row, "phase") != "done").ToArray();
-        Json latestActive = active.LastOrDefault();
+        Json loading = active.LastOrDefault(row => Wire.Text(row, "phase") == "prefill" &&
+            Wire.Number(row, "prefill_loaded").HasValue);
+        Json running = loading ?? active.LastOrDefault(row => Wire.Text(row, "phase") == "decode") ?? active.LastOrDefault();
         Dictionary<string, Json> measurements = new Dictionary<string, Json>();
         if (observed && !history.TryGetValue(model.Key, out measurements))
             history[model.Key] = measurements = new Dictionary<string, Json>();
         Json context = Retain(measurements, "context", requests, row => Wire.Number(row, "prompt").HasValue);
+        if (Wire.Number(running, "prompt").HasValue) context = running;
         Json input = Retain(measurements, "input", requests, row => Wire.Number(row, "prefill_rate").HasValue);
         Json output = Retain(measurements, "output", requests, row => Wire.Number(row, "decode_rate").HasValue ||
             Wire.Number(row, "live_rate").HasValue);
-        Json latest = context ?? latestActive;
+        Json latest = context ?? running;
         double? exact = Wire.Number(output, "decode_rate");
         double? estimated = Wire.Number(output, "live_rate");
-        string flow = null, hint = "Input idle", activity, tone;
-        bool compacting = false;
+        string inputPhase = null, hint = "Input idle", activity, tone;
+        bool outputActive = false;
         if (commandError != null || status == "error")
         {
             activity = commandError ?? Wire.Text(readState("runtime.json"), "error") ?? "Could not start Inkling";
@@ -222,20 +225,26 @@ internal sealed class WidgetBackend
         else if (observed)
         {
             bool incoming = active.Any(row => Wire.Text(row, "phase") != "decode");
-            bool outgoing = active.Any(row => Wire.Text(row, "phase") == "decode");
-            flow = incoming ? (outgoing ? "both" : "input") : outgoing ? "output" : null;
-            bool openCodeActive = Wire.Text(latestActive, "client") == InferenceRelay.OpenCode;
-            compacting = !openCodeActive && Compaction.Item1;
-            if (compacting) hint = "Compacting context";
-            else if (incoming) hint = outgoing ? "Input queued" : "Processing context";
-            else if (Wire.Text(latestActive ?? requests.LastOrDefault(), "client") != InferenceRelay.OpenCode &&
+            outputActive = active.Any(row => Wire.Text(row, "phase") == "decode");
+            bool openCodeActive = Wire.Text(running, "client") == InferenceRelay.OpenCode;
+            if (!openCodeActive && Compaction.Item1)
+            {
+                inputPhase = "compacting";
+                hint = "Compacting context";
+            }
+            else if (incoming)
+            {
+                inputPhase = outputActive && loading == null ? "queued" : "prefill";
+                hint = inputPhase == "queued" ? "Input queued" : "Loading context";
+            }
+            else if (Wire.Text(running ?? requests.LastOrDefault(), "client") != InferenceRelay.OpenCode &&
                 Compaction.Item2.HasValue)
             {
                 int seconds = Compaction.Item2.Value;
                 hint = "Last compaction · " + (seconds < 60 ? seconds + " s" :
                     (seconds / 60) + " min " + (seconds % 60).ToString("00") + " s");
             }
-            activity = incoming || compacting ? hint : outgoing ? "Generating" : "Idle";
+            activity = inputPhase != null ? hint : outputActive ? "Generating" : "Idle";
             tone = "ready";
         }
         else
@@ -253,19 +262,27 @@ internal sealed class WidgetBackend
         if (model != null) memory.TryGetValue(model.Server.Pid, out memoryBytes);
         long? vram = model == null ? null : model.Vram ?? memoryBytes;
         Json[] sessions = details ? Wire.Rows(telemetry, "sessions").ToArray() : new Json[0];
-        return Wire.Map("activity", activity, "tone", tone, "flow", flow, "compacting", compacting, "input_hint", hint,
+        bool lastContext = context != null && Wire.Get(context, "started") != null &&
+            !Object.Equals(Wire.Get(context, "started"), Wire.Get(running, "started"));
+        bool loadingContext = inputPhase == "prefill" && !lastContext;
+        double? loaded = loadingContext ? Wire.Number(loading, "prefill_loaded") : null;
+        double? inputRate = (loadingContext ? Wire.Number(loading, "prefill_rate_live") : null) ??
+            Wire.Number(input, "prefill_rate");
+        string contextHeading = status == "starting" ? "Starting model" : lastContext ? "Last context" :
+            inputPhase == "prefill" ? "Loading context" : "Context";
+        return Wire.Map("activity", activity, "tone", tone, "input_phase", inputPhase, "output_active", outputActive, "input_hint", hint,
             "power", Wire.Map("label", action ?? (status == "stopping" ? "Stopping…" : "Starting…"),
                 "enabled", action != null, "accent", action == "Start",
                 "hint", action != null && tone != "error" ? action + " Inkling 2 Mini" : activity),
             "models", models.Select(item => Wire.Map("key", item.Key, "label", item.Name, "source", item.Server.Runtime)).ToArray(),
             "selected", selected,
-            "context", Wire.Map("heading", context != null && Wire.Get(context, "started") != null &&
-                !Object.Equals(Wire.Get(context, "started"), Wire.Get(latestActive, "started")) ? "Last context" : "Context",
-                "used", prompt + generated, "total", capacity, "approximate", !exactOutput.HasValue && generated > 0,
+            "context", Wire.Map("heading", contextHeading,
+                "used", loaded ?? (prompt + generated), "total", capacity, "approximate", !loaded.HasValue && !exactOutput.HasValue && generated > 0,
                 "input_limit", inputLimit, "output_limit", outputLimit, "bar_used", used / width,
                 "bar_boundary", entry / width, "bar_generated", Math.Min(outputLimit ?? 0, generated) / width,
-                "bar_alert", entry > 0 && used / entry >= 0.9),
-            "rates", Wire.Map("input", Wire.Number(input, "prefill_rate"), "output", exact ?? estimated,
+                "bar_alert", entry > 0 && used / entry >= 0.9, "bar_loading", loadingContext,
+                "bar_loaded", loaded.HasValue ? (double?)Math.Min(used, loaded.Value) / width : null),
+            "rates", Wire.Map("input", inputRate, "output", exact ?? estimated,
                 "approximate", !exact.HasValue && estimated.HasValue),
             "details", Wire.Map("runtime", model == null ? "—" : model.Server.Runtime,
                 "pid", model == null ? (int?)null : model.Server.Pid, "vram", vram / 1073741824.0,

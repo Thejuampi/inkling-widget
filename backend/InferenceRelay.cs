@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
@@ -7,6 +8,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
 
 using Json = System.Collections.Generic.Dictionary<string, object>;
 
@@ -15,35 +17,49 @@ internal sealed class InferenceRelay : IDisposable
     internal const string Copilot = "Copilot", OpenCode = "OpenCode";
     private const string ChatRoute = "/v1/chat/completions", EngineModel = "inkling-2-mini";
     private const int MaximumBody = 16 * 1024 * 1024, MaximumHeaders = 16 * 1024;
-    private readonly TcpListener listener = new TcpListener(IPAddress.Loopback, InklingSupervisor.RelayPort);
+    private readonly TcpListener listener;
     private readonly HashSet<TcpClient> clients = new HashSet<TcpClient>();
     private readonly Dictionary<string, Json> profiles;
     private readonly string key;
+    private readonly int enginePort;
     private readonly RelayMetrics metrics = new RelayMetrics();
+    private readonly TaskCompletionSource<bool> readiness = new TaskCompletionSource<bool>();
     private bool stopped;
 
-    internal InferenceRelay()
+    private static Json CopilotGroup()
     {
-        Json group = null;
-        if (File.Exists(InklingSupervisor.CopilotConfig))
-        {
-            string config = File.ReadAllText(InklingSupervisor.CopilotConfig);
-            object entries;
-            try { entries = Wire.Parse(config); }
-            catch (ArgumentException) { throw new InvalidOperationException("The VS Code Copilot model configuration is invalid JSON."); }
-            catch (InvalidOperationException) { throw new InvalidOperationException("The VS Code Copilot model configuration is invalid JSON."); }
-            group = Wire.Rows(entries).FirstOrDefault(row => Wire.Text(row, "name") == CopilotActivity.GroupName);
-        }
+        if (!File.Exists(InklingSupervisor.CopilotConfig)) return null;
+        string config = File.ReadAllText(InklingSupervisor.CopilotConfig);
+        object entries;
+        try { entries = Wire.Parse(config); }
+        catch (ArgumentException) { throw new InvalidOperationException("The VS Code Copilot model configuration is invalid JSON."); }
+        catch (InvalidOperationException) { throw new InvalidOperationException("The VS Code Copilot model configuration is invalid JSON."); }
+        return Wire.Rows(entries).FirstOrDefault(row => Wire.Text(row, "name") == CopilotActivity.GroupName);
+    }
+
+    internal InferenceRelay() : this(CopilotGroup(), Environment.GetEnvironmentVariable("INKLING_WIDGET_RELAY_KEY"),
+        InklingSupervisor.RelayPort, InklingSupervisor.EnginePort) { }
+
+    internal InferenceRelay(Json group, string fallbackKey, int port, int enginePort)
+    {
         string existingKey = Wire.Text(group, "apiKey");
-        key = existingKey != null && existingKey.Length >= 32 ? existingKey :
-            Environment.GetEnvironmentVariable("INKLING_WIDGET_RELAY_KEY");
+        key = existingKey != null && existingKey.Length >= 32 ? existingKey : fallbackKey;
         if (key == null || key.Length < 32)
             throw new InvalidOperationException("Set INKLING_WIDGET_RELAY_KEY or configure the Copilot compact tools API key.");
         profiles = Wire.Rows(group, "models").Where(row => !String.IsNullOrWhiteSpace(Wire.Text(row, "id")))
             .GroupBy(row => Wire.Text(row, "id")).ToDictionary(rows => rows.Key, rows => rows.Last());
+        this.enginePort = enginePort;
+        listener = new TcpListener(IPAddress.Loopback, port);
         listener.Start(32);
+        Port = ((IPEndPoint)listener.LocalEndpoint).Port;
         new Thread(Accept) { IsBackground = true }.Start();
+        InklingSupervisor.Log("Relay listening on port " + Port + ".");
     }
+
+    internal int Port { get; private set; }
+    private bool EngineReady { get { return readiness.Task.IsCompleted && readiness.Task.Result; } }
+
+    internal void SetReady() { readiness.TrySetResult(true); }
 
     private void Accept()
     {
@@ -70,7 +86,7 @@ internal sealed class InferenceRelay : IDisposable
         {
             client.ReceiveTimeout = client.SendTimeout = 20000;
             client.NoDelay = true;
-            using (NetworkStream stream = client.GetStream()) Handle(stream);
+            using (NetworkStream stream = client.GetStream()) Handle(stream, client.Client);
         }
         catch (IOException) { }
         catch (ObjectDisposedException) { }
@@ -155,7 +171,7 @@ internal sealed class InferenceRelay : IDisposable
         Respond(stream, status, Wire.Map("error", message));
     }
 
-    private void Handle(Stream stream)
+    private void Handle(Stream stream, Socket connection)
     {
         string text = ReadHeaders(stream);
         if (text == null) return;
@@ -164,7 +180,8 @@ internal sealed class InferenceRelay : IDisposable
         if (parts.Length != 3) { Error(stream, 400, "Invalid HTTP request."); return; }
         if (parts[0] == "GET" && parts[1] == "/health")
         {
-            Respond(stream, 200, Wire.Map("status", "ok", "service", "inkling-compact-tools"));
+            bool ready = EngineReady;
+            Respond(stream, ready ? 200 : 503, Wire.Map("status", ready ? "ok" : "starting", "service", "inkling-compact-tools"));
             return;
         }
         if (parts[0] != "POST" || parts[1] != ChatRoute) { Error(stream, 404, "Unknown endpoint."); return; }
@@ -183,7 +200,7 @@ internal sealed class InferenceRelay : IDisposable
             }
             headers[name] = line.Substring(separator + 1).Trim();
         }
-        if (Header(headers, "Host") != "127.0.0.1:" + InklingSupervisor.RelayPort ||
+        if (Header(headers, "Host") != "127.0.0.1:" + Port ||
             !(KeyMatches(Header(headers, "X-Inkling-Key"), key) || KeyMatches(Header(headers, "Authorization"), "Bearer " + key)))
         {
             Error(stream, 403, "Invalid relay credentials.");
@@ -218,6 +235,28 @@ internal sealed class InferenceRelay : IDisposable
             profile = Wire.Map("name", "Inkling 2 Mini · 256K", "maxInputTokens", 237568, "maxOutputTokens", 24576);
         string session;
         string source = Identify(headers, out session);
+        if (!EngineReady)
+        {
+            var wait = Stopwatch.StartNew();
+            InklingSupervisor.Log(source + " request waiting for Inkling to start.");
+            while (!readiness.Task.IsCompleted && wait.ElapsedMilliseconds < InklingSupervisor.StartupTimeoutMs)
+            {
+                if (ClientDisconnected(connection)) break;
+                readiness.Task.Wait(200);
+            }
+            if (ClientDisconnected(connection))
+            {
+                InklingSupervisor.Log(source + " disconnected while waiting for Inkling.");
+                return;
+            }
+            if (!EngineReady)
+            {
+                InklingSupervisor.Log(source + " request could not reach Inkling after " + wait.ElapsedMilliseconds + " ms.");
+                Error(stream, 503, "Local Inkling is unavailable.");
+                return;
+            }
+            InklingSupervisor.Log(source + " request resumed after " + wait.ElapsedMilliseconds + " ms of startup.");
+        }
         if (source == OpenCode) RequestUsage(payload);
         RelayMetrics.Request sample = metrics.Begin(payload, profile, source, session.Length == 0 ? null : session);
         try
@@ -227,6 +266,11 @@ internal sealed class InferenceRelay : IDisposable
             Forward(stream, payload, model, tools, sample);
         }
         finally { metrics.End(sample); }
+    }
+
+    private static bool ClientDisconnected(Socket connection)
+    {
+        return connection.Poll(0, SelectMode.SelectRead) && connection.Available == 0;
     }
 
     private static string ReadBody(Stream stream)
@@ -244,18 +288,19 @@ internal sealed class InferenceRelay : IDisposable
         }
     }
 
-    private static IEnumerable<string> Lines(Stream stream)
+    private IEnumerable<string> Lines(Stream stream, RelayMetrics.Request sample)
     {
         using (var reader = new StreamReader(stream, Encoding.UTF8))
         {
             string line;
-            while ((line = reader.ReadLine()) != null) yield return line;
+            while ((line = reader.ReadLine()) != null)
+                if (!metrics.ObservePrefill(sample, line)) yield return line;
         }
     }
 
     private void Forward(Stream downstream, Json payload, string model, CopilotTools tools, RelayMetrics.Request sample)
     {
-        var upstream = (HttpWebRequest)WebRequest.Create("http://127.0.0.1:" + InklingSupervisor.EnginePort + ChatRoute);
+        var upstream = (HttpWebRequest)WebRequest.Create("http://127.0.0.1:" + enginePort + ChatRoute);
         upstream.Proxy = null;
         upstream.Method = "POST";
         upstream.ContentType = "application/json";
@@ -263,6 +308,7 @@ internal sealed class InferenceRelay : IDisposable
         upstream.Timeout = upstream.ReadWriteTimeout = 480000;
         upstream.ServicePoint.Expect100Continue = false;
         upstream.ServicePoint.ConnectionLimit = 32;
+        if (Object.Equals(Wire.Get(payload, "stream"), true)) upstream.Headers["X-Inkling-Prefill"] = "1";
         byte[] body = Encoding.UTF8.GetBytes(Wire.Serializer().Serialize(payload));
         upstream.ContentLength = body.Length;
         bool headersSent = false;
@@ -279,12 +325,14 @@ internal sealed class InferenceRelay : IDisposable
             using (response)
             using (Stream incoming = response.GetResponseStream())
             {
+                if ((int)response.StatusCode >= 400)
+                    InklingSupervisor.Log(Wire.Text(sample.Values, "client") + " request received Inkling HTTP " + (int)response.StatusCode + ".");
                 string type = String.IsNullOrEmpty(response.ContentType) ? "application/json" : response.ContentType;
                 if (type.IndexOf("text/event-stream", StringComparison.OrdinalIgnoreCase) >= 0)
                 {
                     ResponseHeaders(downstream, (int)response.StatusCode, type);
                     headersSent = true;
-                    IEnumerable<string> lines = Lines(incoming);
+                    IEnumerable<string> lines = Lines(incoming, sample);
                     foreach (string line in tools == null ? lines : tools.FormatStream(lines))
                     {
                         Json item = line.StartsWith("data: {", StringComparison.Ordinal) ? Wire.ParseObject(line.Substring(6)) : null;
@@ -315,12 +363,14 @@ internal sealed class InferenceRelay : IDisposable
                 }
             }
         }
-        catch (WebException)
+        catch (WebException failure)
         {
+            InklingSupervisor.Log(Wire.Text(sample.Values, "client") + " relay failure: " + failure.Status + ".");
             if (!headersSent) Error(downstream, 502, "Local Inkling endpoint unavailable.");
         }
         catch (IOException)
         {
+            InklingSupervisor.Log(Wire.Text(sample.Values, "client") + " relay stream closed.");
             if (!headersSent) Error(downstream, 502, "Local Inkling endpoint unavailable.");
         }
         finally { upstream.Abort(); }
@@ -332,7 +382,9 @@ internal sealed class InferenceRelay : IDisposable
     {
         lock (clients)
         {
+            if (stopped) return;
             stopped = true;
+            readiness.TrySetResult(false);
             listener.Stop();
             foreach (TcpClient client in clients) client.Close();
         }

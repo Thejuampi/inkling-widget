@@ -3,7 +3,11 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Net;
+using System.Net.Sockets;
 using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
 
 using Json = System.Collections.Generic.Dictionary<string, object>;
 
@@ -65,21 +69,29 @@ internal static class BackendChecks
         Expect(Wire.Child(view, "context"), "used", 1152.0);
         telemetry["requests"] = new[] { finished, Request(2, "prefill") };
         view = widget.Project();
-        Expect(view, "flow", "input");
+        Expect(view, "input_phase", "prefill");
+        Expect(view, "input_hint", "Loading context");
+        Expect(view, "output_active", false);
         Expect(Wire.Child(view, "context"), "heading", "Last context");
         Expect(Wire.Child(view, "context"), "used", 1152.0);
         telemetry["requests"] = new[] { Request(2, "decode", 2500, live: 72, chunks: 20) };
         view = widget.Project();
-        Expect(view, "flow", "output");
+        Expect(view, "input_phase", null);
+        Expect(view, "output_active", true);
         Expect(Wire.Child(view, "context"), "used", 2520.0);
         Expect(Wire.Child(view, "context"), "total", 4608.0);
         Expect(Wire.Child(view, "rates"), "input", 4200.0);
         Expect(Wire.Child(view, "rates"), "output", 72.0);
         Expect(Wire.Child(view, "rates"), "approximate", true);
         telemetry["requests"] = new[] { Request(2, "decode", 2500, chunks: 20), Request(3, "prefill") };
+        view = widget.Project();
+        Expect(view, "input_phase", "queued");
+        Expect(view, "input_hint", "Input queued");
+        Expect(view, "output_active", true);
         widget.Compaction = Tuple.Create(true, (int?)null);
         view = widget.Project();
-        Expect(view, "flow", "both");
+        Expect(view, "input_phase", "compacting");
+        Expect(view, "output_active", true);
         Expect(view, "input_hint", "Compacting context");
         Expect(Wire.Child(view, "rates"), "output", 72.0);
         telemetry["requests"] = new[] { Request(2, "done", 2500, 0, 83) };
@@ -99,8 +111,41 @@ internal static class BackendChecks
         telemetry["requests"] = new[] { openCode };
         widget.Compaction = Tuple.Create(true, (int?)191);
         view = widget.Project();
-        Expect(view, "compacting", false);
-        Expect(view, "input_hint", "Processing context");
+        Expect(view, "input_phase", "prefill");
+        Expect(view, "input_hint", "Loading context");
+        Expect(view, "output_active", false);
+        Expect(Wire.Child(view, "context"), "used", 3600.0);
+        Expect(Wire.Child(view, "context"), "heading", "Loading context");
+        Expect(Wire.Child(view, "context"), "bar_loaded", null);
+
+        openCode["prefill_loaded"] = 1800;
+        openCode["prefill_rate_live"] = 2600;
+        Json later = Request(4, "prefill", 250);
+        later["client"] = InferenceRelay.OpenCode;
+        telemetry["requests"] = new[] { openCode, later };
+        view = widget.Project();
+        Expect(view, "input_phase", "prefill");
+        Expect(Wire.Child(view, "context"), "used", 1800.0);
+        Expect(Wire.Child(view, "context"), "bar_loading", true);
+        Expect(Wire.Child(view, "context"), "bar_loaded", 1800.0 / 4608.0);
+        Expect(Wire.Child(view, "rates"), "input", 2600.0);
+        openCode["prefill_loaded"] = 2200;
+        openCode["prefill_rate_live"] = 2750;
+        view = widget.Project();
+        Expect(Wire.Child(view, "context"), "used", 2200.0);
+        Expect(Wire.Child(view, "rates"), "input", 2750.0);
+        openCode["phase"] = "decode";
+        view = widget.Project();
+        Expect(view, "input_phase", "queued");
+        Expect(Wire.Child(view, "context"), "bar_loading", false);
+        Expect(Wire.Child(view, "context"), "bar_loaded", null);
+        Expect(Wire.Child(view, "rates"), "input", 0.0);
+
+        runtime["state"] = "starting";
+        view = widget.Project();
+        Expect(Wire.Child(view, "context"), "heading", "Starting model");
+        Expect(Wire.Child(view, "context"), "used", null);
+        runtime["state"] = "running";
         widget.Command(Wire.Map("action", "select", "key", "two"));
         view = widget.Project();
         Expect(Wire.Child(view, "rates"), "output", null);
@@ -155,6 +200,20 @@ internal static class BackendChecks
         RelayMetrics.Request copilot = metrics.Begin(new Json(), new Json(), InferenceRelay.Copilot, session);
         Check(!Object.Equals(openCode.Values["session"], copilot.Values["session"]),
             "A session identifier reused across clients must create two telemetry sessions.");
+        Check(!metrics.ObservePrefill(openCode, ": ordinary comment"), "Other SSE comments must reach the client.");
+        Check(metrics.ObservePrefill(openCode, ": inkling-prefill 0 186125 0 0"), "Consume the engine-only progress frame.");
+        Check(metrics.ObservePrefill(openCode, ": inkling-prefill 60000 186125 0 800"), "Report restored context.");
+        Expect(openCode.Values, "prefill_rate_live", null);
+        Check(metrics.ObservePrefill(openCode, ": inkling-prefill 62000 186125 2000 1600"), "Consume measured work.");
+        Expect(openCode.Values, "prefill_rate_live", 1250.0);
+        Check(metrics.ObservePrefill(copilot, ": inkling-prefill 4000 7000"), "Track concurrent requests independently.");
+        metrics.ObservePrefill(openCode, ": inkling-prefill 15000 186125");
+        metrics.ObservePrefill(openCode, ": inkling-prefill 70000 186124");
+        metrics.ObservePrefill(openCode, ": inkling-prefill 200000 186125");
+        Expect(openCode.Values, "prefill_loaded", 62000L);
+        Expect(openCode.Values, "prompt", 186125L);
+        Expect(copilot.Values, "prefill_loaded", 4000L);
+        Expect(copilot.Values, "prompt", 7000L);
         Json openCodeRequest = Wire.Map("stream", true, "stream_options", Wire.Map("custom_option", "keep"));
         InferenceRelay.RequestUsage(openCodeRequest);
         Expect(Wire.Child(openCodeRequest, "stream_options"), "include_usage", true);
@@ -207,20 +266,136 @@ internal static class BackendChecks
         Expect(Wire.Child(provider, "settings"), "baseURL", "http://127.0.0.1:" + InklingSupervisor.RelayPort + "/v1");
         Check((Wire.Text(Wire.Child(provider, "settings"), "apiKey") ?? "").StartsWith("{file:", StringComparison.Ordinal),
             "The native profile must refer to a local credential file.");
-        Json limits = Wire.Child(Wire.Child(Wire.Child(provider, "models"), "inkling-2-mini"), "limit");
+        Json inkling = Wire.Child(Wire.Child(provider, "models"), "inkling-2-mini");
+        Json limits = Wire.Child(inkling, "limit");
         Check(Wire.Integer(limits, "input") + Wire.Integer(limits, "output") == Wire.Integer(limits, "context") &&
             Wire.Integer(limits, "output") == 24576, "The native profile must preserve the output reserve.");
+        Json xhigh = Wire.Rows(inkling, "variants").Single(variant => Wire.Text(variant, "id") == "xhigh");
+        Expect(Wire.Child(xhigh, "body"), "reasoning_effort", "xhigh");
         Check(Wire.Rows(agent, "permissions").Any(rule => Wire.Text(rule, "action") == "shell" &&
             Wire.Text(rule, "effect") == "ask"), "The native profile must ask before running a shell command.");
+    }
+
+    private static int RelayHealth(int port)
+    {
+        var request = (HttpWebRequest)WebRequest.Create("http://127.0.0.1:" + port + "/health");
+        request.Proxy = null;
+        request.Timeout = 5000;
+        try { using (var response = (HttpWebResponse)request.GetResponse()) return (int)response.StatusCode; }
+        catch (WebException error)
+        {
+            var response = error.Response as HttpWebResponse;
+            if (response == null) throw;
+            using (response) return (int)response.StatusCode;
+        }
+    }
+
+    private static string OpenCodeRequest(int port, string key)
+    {
+        using (var client = new WebClient { Proxy = null })
+        {
+            client.Headers[HttpRequestHeader.Authorization] = "Bearer " + key;
+            client.Headers[HttpRequestHeader.ContentType] = "application/json";
+            client.Headers["X-OpenCode-Session-Id"] = "same-session";
+            return client.UploadString("http://127.0.0.1:" + port + "/v1/chat/completions",
+                "{\"model\":\"inkling-2-mini\",\"messages\":[{\"role\":\"user\",\"content\":\"Reply briefly\"}]}");
+        }
+    }
+
+    private static void WaitForRelayLog(string path, string entry, int count)
+    {
+        Check(SpinWait.SpinUntil(() => {
+            using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+            using (var log = new StreamReader(stream))
+                return log.ReadToEnd().Split(new[] { entry }, StringSplitOptions.None).Length > count;
+        }, 5000), "The relay did not log " + entry + ".");
+    }
+
+    private static void ReplyFromFakeEngine(TcpListener engine)
+    {
+        Check(SpinWait.SpinUntil(engine.Pending, 5000), "The restarted relay did not forward the waiting request.");
+        using (TcpClient client = engine.AcceptTcpClient())
+        using (NetworkStream stream = client.GetStream())
+        using (var reader = new StreamReader(stream, Encoding.UTF8))
+        {
+            client.ReceiveTimeout = 5000;
+            int length = 0;
+            string line;
+            while (!String.IsNullOrEmpty(line = reader.ReadLine()))
+                if (line.StartsWith("Content-Length:", StringComparison.OrdinalIgnoreCase))
+                    length = Int32.Parse(line.Substring("Content-Length:".Length), CultureInfo.InvariantCulture);
+            Check(length > 0 && reader.ReadBlock(new char[length], 0, length) == length,
+                "The waiting request body did not reach the engine.");
+            const string body = "{\"model\":\"inkling-2-mini\",\"startup_check\":\"ok\"}";
+            byte[] bytes = Encoding.UTF8.GetBytes("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " +
+                body.Length + "\r\nConnection: close\r\n\r\n" + body);
+            stream.Write(bytes, 0, bytes.Length);
+        }
+    }
+
+    private static void RelayRestartChecks(string workspace)
+    {
+        string key = "test-key-for-startup-restart-only";
+        string logPath = Path.Combine(workspace, "supervisor.log");
+        var engine = new TcpListener(IPAddress.Loopback, 0);
+        engine.Start();
+        try
+        {
+            int enginePort = ((IPEndPoint)engine.LocalEndpoint).Port;
+            int port;
+            using (var relay = new InferenceRelay(null, key, 0, enginePort))
+            {
+                port = relay.Port;
+                relay.SetReady();
+                Check(RelayHealth(port) == 200, "A ready engine must advertise a healthy relay.");
+            }
+            using (var relay = new InferenceRelay(null, key, port, enginePort))
+            {
+                Check(RelayHealth(port) == 503, "A restart must clear readiness before accepting inference.");
+                Task<string> client = Task.Run(() => OpenCodeRequest(port, key));
+                WaitForRelayLog(logPath, "OpenCode request waiting", 1);
+                Check(!engine.Pending() && !client.IsCompleted, "The restarting relay must hold the request until the engine is ready.");
+                relay.SetReady();
+                ReplyFromFakeEngine(engine);
+                Check(client.Wait(5000), "OpenCode did not receive the response after the restart.");
+                Expect(Wire.ParseObject(client.Result), "startup_check", "ok");
+                Check(RelayHealth(port) == 200, "The relay must report ready after the engine starts.");
+            }
+            using (var relay = new InferenceRelay(null, key, port, enginePort))
+            {
+                using (var cancelled = new TcpClient("127.0.0.1", port))
+                {
+                    const string body = "{\"model\":\"inkling-2-mini\",\"messages\":[]}";
+                    byte[] data = Encoding.UTF8.GetBytes("POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1:" +
+                        port + "\r\nAuthorization: Bearer " + key + "\r\nX-OpenCode-Session-Id: cancelled" +
+                        "\r\nContent-Length: " + body.Length + "\r\n\r\n" + body);
+                    cancelled.GetStream().Write(data, 0, data.Length);
+                    WaitForRelayLog(logPath, "OpenCode request waiting", 2);
+                }
+                WaitForRelayLog(logPath, "OpenCode disconnected while waiting", 1);
+                Check(!engine.Pending(), "A cancelled client must not reach the model.");
+                Task<bool> client = Task.Run(() => {
+                    try { OpenCodeRequest(port, key); return false; }
+                    catch (WebException) { return true; }
+                });
+                WaitForRelayLog(logPath, "OpenCode request waiting", 3);
+                relay.Dispose();
+                Check(client.Wait(5000) && client.Result && !engine.Pending(),
+                    "Stopping during startup must release waiting callers without forwarding their requests.");
+            }
+        }
+        finally { engine.Stop(); }
     }
 
     private static void Main(string[] args)
     {
         if (args.Length != 2) throw new ArgumentException("Pass an isolated test directory and the native OpenCode profile.");
+        Environment.SetEnvironmentVariable("INKLING_WIDGET_STATE", args[0]);
         AdapterChecks();
         ProjectionChecks();
         CopilotChecks(args[0]);
         RelayChecks();
+        RelayRestartChecks(args[0]);
         OpenCodeProfileChecks(args[1]);
         Console.WriteLine("Native backend checks passed.");
     }

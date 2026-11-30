@@ -24,13 +24,25 @@ The installer puts the compiled C# widget and backend in one executable and inst
 
 The model list works with supported runtimes that are already running. To start and stop Inkling 2 Mini from the widget, configure your existing `ie-serve.exe` and its model files. The engine listens on loopback port 8090 and the relay listens on 8091. The relay uses the API key from the **Local llama.cpp (compact tools)** group in `%APPDATA%\Code\User\chatLanguageModels.json`, or `INKLING_WIDGET_RELAY_KEY` if that group has no key. Use a random key of at least 32 characters.
 
-Set the following Windows user environment variables for your own installation, then reopen the widget. Use direct engine arguments or an existing launcher.
+Set the following Windows user environment variables for your installation, then reopen the widget. Use direct engine arguments or a launcher that starts only the engine. The widget starts and owns the relay.
 
 | Variable | What to set |
 | --- | --- |
 | `INKLING_WIDGET_ENGINE` | Full path to `ie-serve.exe` |
 | `INKLING_WIDGET_ENGINE_ARGUMENTS` | JSON array of argument strings for direct engine launch |
 | `INKLING_WIDGET_INKLING_DIR` | Directory containing `start-inkling-rdna4.ps1` when using an existing launcher |
+
+#### Live context loading
+
+The [RDNA4 prefill patch](engine-patches/rdna4-prefill-progress.patch) lets the engine report how much context is already loaded while it works. This drives the progress bar, loaded token count, and live input throughput. The engine includes cached tokens in the loaded count and measures throughput using freshly computed tokens.
+
+Apply the patch to [rdna4-amd-infer revision `90c7d21`](https://github.com/SaloQT/rdna4-amd-infer/tree/90c7d2193cfe75249b1122ec4044403330ae15e0), then build `ie-serve.exe` with that project's Windows build instructions.
+
+```powershell
+git -C "<rdna4-checkout>" apply --whitespace=nowarn "<widget-checkout>/engine-patches/rdna4-prefill-progress.patch"
+```
+
+Standalone engines without the patch still supply their final usage metrics.
 
 ### OpenCode Desktop
 
@@ -48,6 +60,7 @@ The agent keeps project instructions and native reading, search, editing, termin
 | `backend/` | Model inventory, telemetry, Inkling supervision, and inference relay in C# |
 | `installer/` | Build scripts and Inno Setup configuration |
 | `opencode/` | Native OpenCode Desktop profile |
+| `engine-patches/` | Optional source patch for live RDNA4 prefill telemetry |
 | `tests/` | Backend and native UI checks |
 | `docs/` | Screenshots |
 | `dist/` | Generated installer |

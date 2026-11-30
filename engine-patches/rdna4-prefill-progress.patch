@@ -1,0 +1,243 @@
+diff --git a/engine/src/backend.h b/engine/src/backend.h
+index 1a874bd..06eb5ab 100644
+--- a/engine/src/backend.h
++++ b/engine/src/backend.h
+@@ -129,6 +129,7 @@ void gpu_vis_event_destroy(void *ev);
+ void gpu_vis_h2d_async(void *dst, const void *src, size_t bytes, void *st);
+ void gpu_vis_d2h_async(void *dst, const void *src, size_t bytes, void *st);
+ void gpu_vis_event_record(void *ev, void *st);
++int gpu_vis_event_ready(void *ev);
+ void gpu_vis_event_sync(void *ev);
+ void gpu_vis_stream_wait(void *st, void *ev);
+ void gpu_vis_stream_sync(void *st);
+diff --git a/engine/src/gen.c b/engine/src/gen.c
+index 94d9766..7d79e77 100644
+--- a/engine/src/gen.c
++++ b/engine/src/gen.c
+@@ -2687,8 +2687,47 @@ static const float *img_row_at(const gen_img *imgs, uint32_t n_imgs, uint32_t di
+  * or on non-final chunks, passes out = NULL so output.weight + D2H sync are
+  * skipped, and runs MTP catch-up via sec = 4 (async KV-only). Returns the
+  * greedy token after the last one when need_last != 0; *hrow: row T - 1. */
++typedef struct {
++  const gen_params *params;
++  void *event;
++  uint32_t total, cached, reported, pending;
++  double start_ms, next_cpu_ms;
++} prefill_progress;
++
++static void emit_prefill(prefill_progress *progress, uint32_t loaded, double now) {
++  progress->reported = loaded;
++  progress->params->report_prefill(progress->params->ctx, loaded, progress->total,
++                                   loaded - progress->cached, now - progress->start_ms);
++}
++
++static void report_prefill_batch(prefill_progress *progress, uint32_t submitted) {
++  const gen_params *p = progress->params;
++  if (!p->report_prefill) return;
++  if (!progress->event) {
++    const double now = now_ms();
++    if (now < progress->next_cpu_ms) return;
++    progress->next_cpu_ms = now + 400.0;
++    emit_prefill(progress, submitted, now);
++    return;
++  }
++  if (progress->pending) {
++    if (!gpu_vis_event_ready(progress->event)) {
++      if (submitted - progress->pending < 4096u) return;
++      /* Bound the host lead by waiting on an older marker with newer GPU work already queued. */
++      gpu_vis_event_sync(progress->event);
++    }
++    emit_prefill(progress, progress->pending, now_ms());
++    progress->pending = 0;
++  }
++  if (!progress->pending && submitted - progress->reported >= 2048u && submitted < progress->total) {
++    gpu_vis_event_record(progress->event, NULL);
++    progress->pending = submitted;
++  }
++}
++
+ static uint32_t prefill_range(backend *b, const graph *g, const uint32_t *toks, uint32_t start, uint32_t end, uint32_t chunk,
+-                              int mtp, int need_last, uint32_t *hrow, const gen_img *imgs, uint32_t n_imgs, uint32_t dim) {
++                              int mtp, int need_last, uint32_t *hrow, const gen_img *imgs, uint32_t n_imgs, uint32_t dim,
++                              prefill_progress *progress) {
+   if (chunk > g->T) chunk = g->T;
+   if (chunk < 1u) chunk = 1u;
+   uint32_t *a = need_last ? malloc((size_t)chunk * 4) : NULL, last = 0, T = 1;
+@@ -2720,6 +2759,7 @@ static uint32_t prefill_range(backend *b, const graph *g, const uint32_t *toks,
+       b->copy_rows(b, g->mtp_h, 0, g->h_out, T - 1, 1);
+     }
+     b->ext_rows = NULL;
++    if (progress->event) report_prefill_batch(progress, p0 + T);
+   }
+   free(erows);
+   free(a);
+@@ -5356,6 +5396,7 @@ void gen_run(gen_ctx *c, const uint32_t *prompt, uint32_t n_prompt, const gen_pa
+   int use = -1;
+   st->cache_hit = -1;
+   const double t0 = now_ms();
++  if (p->report_prefill) p->report_prefill(p->ctx, 0, n_prompt, 0, 0);
+   /* Ephemeral side-request cache immunity (Inkling-2, IE_EPHEMERAL_CACHE=0 off): when a short divergent request
+    * arrives while a long conversation (>= 2048 tokens) is cached, stash ONLY the overwritten global KV prefix
+    * [0 .. stash_n) in host RAM (36 KiB/pos, 0 extra VRAM) and restore it afterward so the long prefix survives. */
+@@ -5455,6 +5496,7 @@ void gen_run(gen_ctx *c, const uint32_t *prompt, uint32_t n_prompt, const gen_pa
+   }
+   uint32_t first, hrow = 0;
+   if (use >= 0) b->snap(b, 0, c->ck[use].slot, hbuf, c->ck[use].pos);
++  if (p->report_prefill && S) p->report_prefill(p->ctx, S, n_prompt, 0, now_ms() - t0);
+   /* this request writes the positions from S on: the checkpoints past L are of other tokens */
+   uint32_t mk[GEN_CK_MAX], nm = 0;
+   int mkind[GEN_CK_MAX];
+@@ -5485,15 +5527,17 @@ void gen_run(gen_ctx *c, const uint32_t *prompt, uint32_t n_prompt, const gen_pa
+       if (mkind[k] == GEN_CK_SPLIT && p->sys_end && mk[k] < p->sys_end) dp_learn_add(c, p->sys_end - mk[k]);
+   } else if (!ephem) c->n_ck = 0, c->kv_n = 0, free(c->kv_imgs), c->kv_imgs = NULL, c->kv_n_imgs = 0; /* a run without the cache changes all positions */
+   defer_ck_ctx dck = {c, p->emit, p->ctx, 0u, hbuf, 0};
++  prefill_progress progress = {p, NULL, n_prompt, S, S, 0, t0, now_ms() + 400.0};
+   if (b->run) { /* GPU: chunks */
++    if (p->report_prefill && n_prompt - S > 2048u) progress.event = gpu_vis_event_create();
+     if (!ephem && b->kv_trim) b->kv_trim(b, n_prompt > S ? n_prompt : S);
+     if (b->kv_io && n_prompt) b->kv_io(b, 0, n_prompt, 0, NULL); /* pre-map full prompt KV capacity once across all checkpoint segments */
+     if (!S && mtp) b->copy_rows(b, g->mtp_h, 0, -1, 0, 1); /* h(-1) = 0 */
+-    if (!cache_run) first = prefill_range(b, g, prompt, 0, n_prompt, p->chunk, mtp, 1, &hrow, p->imgs, p->n_imgs, c->m->dim); /* as ie-run */
++    if (!cache_run) first = prefill_range(b, g, prompt, 0, n_prompt, p->chunk, mtp, 1, &hrow, p->imgs, p->n_imgs, c->m->dim, &progress);
+     else { /* up to each checkpoint, then all but the last token, its checkpoint, then the last token */
+       uint32_t from = S;
+       for (uint32_t i = 0; i < nm; i++) {
+-        prefill_range(b, g, prompt, from, mk[i], p->chunk, mtp, 0, &hrow, p->imgs, p->n_imgs, c->m->dim);
++        prefill_range(b, g, prompt, from, mk[i], p->chunk, mtp, 0, &hrow, p->imgs, p->n_imgs, c->m->dim, &progress);
+         ck_save(c, mk[i], mkind[i], hbuf);
+         from = mk[i];
+       }
+@@ -5502,14 +5546,14 @@ void gen_run(gen_ctx *c, const uint32_t *prompt, uint32_t n_prompt, const gen_pa
+                                   from < n_prompt - 1u && ck_at(c, n_prompt - 1u) < 0;
+       if (defer_prompt_ck) {
+         /* R38 (H42): fold final token into prefill chunk (-8 ms T=1 pass) and defer GEN_CK_PROMPT post-token-1 */
+-        first = prefill_range(b, g, prompt, from, n_prompt, p->chunk, mtp, 2, &hrow, p->imgs, p->n_imgs, c->m->dim);
++        first = prefill_range(b, g, prompt, from, n_prompt, p->chunk, mtp, 2, &hrow, p->imgs, p->n_imgs, c->m->dim, &progress);
+         dck.ck_pos = n_prompt - 1u;
+         dck.ck_hbuf = hbuf;
+         dck.pending = 1;
+       } else {
+-        if (n_prompt - 1 > from) prefill_range(b, g, prompt, from, n_prompt - 1, p->chunk, mtp, 0, &hrow, p->imgs, p->n_imgs, c->m->dim);
++        if (n_prompt - 1 > from) prefill_range(b, g, prompt, from, n_prompt - 1, p->chunk, mtp, 0, &hrow, p->imgs, p->n_imgs, c->m->dim, &progress);
+         if (ck_at(c, n_prompt - 1) < 0) ck_save(c, n_prompt - 1, GEN_CK_PROMPT, hbuf);
+-        first = prefill_range(b, g, prompt, n_prompt - 1, n_prompt, p->chunk, mtp, 1, &hrow, p->imgs, p->n_imgs, c->m->dim);
++        first = prefill_range(b, g, prompt, n_prompt - 1, n_prompt, p->chunk, mtp, 1, &hrow, p->imgs, p->n_imgs, c->m->dim, &progress);
+       }
+     }
+     static int cache_dbg = -1;
+@@ -5548,6 +5592,7 @@ void gen_run(gen_ctx *c, const uint32_t *prompt, uint32_t n_prompt, const gen_pa
+         ck_save(c, mk[mi], mkind[mi], -1);
+         mi++;
+       }
++      if (p->report_prefill && (pos & 31u) == 31u) report_prefill_batch(&progress, pos + 1u);
+     }
+     if (cache && ck_at(c, n_prompt - 1) < 0) ck_save(c, n_prompt - 1, GEN_CK_PROMPT, -1);
+     const float *er_last = p->n_imgs ? img_row_at(p->imgs, p->n_imgs, c->m->dim, n_prompt - 1) : NULL;
+@@ -5557,6 +5602,8 @@ void gen_run(gen_ctx *c, const uint32_t *prompt, uint32_t n_prompt, const gen_pa
+     if (sp->temp > 0.0f) first = sample(sp, c->logits, V);
+   }
+   st->prefill_ms = now_ms() - t0;
++  if (progress.event) gpu_vis_event_destroy(progress.event);
++  if (p->report_prefill) p->report_prefill(p->ctx, n_prompt, n_prompt, n_prompt - S, st->prefill_ms);
+ 
+   if (p->draft) { /* MTP: the same loop as ie-run --draft */
+     const uint32_t total = n_prompt + p->max_new;
+diff --git a/engine/src/gen.h b/engine/src/gen.h
+index c606881..957a53d 100644
+--- a/engine/src/gen.h
++++ b/engine/src/gen.h
+@@ -63,6 +63,7 @@ typedef struct {
+ /* Called with new output tokens, in order. Returns nonzero to end the
+  * generation (a stop token, or the client is gone). */
+ typedef int (*gen_emit)(void *ctx, const uint32_t *toks, uint32_t n);
++typedef void (*gen_prefill)(void *ctx, uint32_t loaded, uint32_t total, uint32_t computed, double ms);
+ 
+ double now_ms(void);
+ /* The number of candidates: top_k, or (top_p < 1) the 1000 largest, or all. */
+@@ -143,6 +144,7 @@ typedef struct {
+   const gen_img *imgs; /* optional vision embeddings sorted by pos (NULL / 0: text-only) */
+   uint32_t n_imgs;
+   gen_emit emit;
++  gen_prefill report_prefill; /* optional: prompt positions already available, including reused cache */
+   void *ctx;
+ } gen_params;
+ 
+diff --git a/engine/src/hip.c b/engine/src/hip.c
+index 9bb1f3b..1f1495d 100644
+--- a/engine/src/hip.c
++++ b/engine/src/hip.c
+@@ -14751,6 +14751,13 @@ void gpu_vis_d2h_async(void *dst, const void *src, size_t bytes, void *st) {
+ void gpu_vis_event_record(void *ev, void *st) {
+   HIP(H.EventRecord((hipEvent_t)ev, st ? (hipStream_t)st : cur_stream));
+ }
++int gpu_vis_event_ready(void *ev) {
++  if (!H.EventQuery) return 0;
++  const hipError_t status = H.EventQuery((hipEvent_t)ev);
++  if (status == TR_HIP_NOT_READY) return 0;
++  HIP(status);
++  return 1;
++}
+ void gpu_vis_event_sync(void *ev) {
+   HIP(H.EventSynchronize((hipEvent_t)ev));
+ }
+diff --git a/engine/src/serve.c b/engine/src/serve.c
+index 66fd169..f4c7a54 100644
+--- a/engine/src/serve.c
++++ b/engine/src/serve.c
+@@ -131,7 +131,7 @@ static time_t T_START;
+ typedef struct job {
+   int fd;
+   unsigned long rid;
+-  int stream, usage;
++  int stream, usage, prefill_progress;
+   tok_ids prompt;
+   gen_params gp;
+   chat_img *img_urls; /* image URLs pointing into req */
+@@ -361,6 +361,14 @@ static void sse_send(job *j, sbuf *b) {
+   if (send_all(j->fd, b->p, b->n)) j->dead = 1;
+   sb_free(b);
+ }
++
++static void sse_prefill(void *ctx, uint32_t loaded, uint32_t total, uint32_t computed, double ms) {
++  job *j = ctx;
++  if (j->dead) return;
++  sbuf b = {0};
++  sb_printf(&b, ": inkling-prefill %u %u %u %.0f\n", loaded, total, computed, ms);
++  sse_send(j, &b);
++}
+ /* text (NULL: the role chunk) or finish */
+ static void sse_chunk(job *j, const char *text, size_t n, const char *finish) {
+   sbuf b = {0};
+@@ -982,6 +990,7 @@ static void run_job(job *j) {
+   if (j->think) sb_add(&j->all, "<think>\n", 8); /* the prompt opened <think>: the client sees the whole block (Open WebUI folds it) */
+   flush_text(j, 0);
+   j->gp.emit = on_tokens, j->gp.ctx = j;
++  if (j->prefill_progress) j->gp.report_prefill = sse_prefill;
+   gen_stats st;
+   gen_run(&GC, j->prompt.v, j->prompt.n, &j->gp, &st);
+   if (vembs) {
+@@ -1365,7 +1374,7 @@ typedef struct {
+   char method[16], path[256];
+   char *body;
+   size_t body_n;
+-  int has_len, chunked, expect100, agent;
++  int has_len, chunked, expect100, agent, prefill_progress;
+   size_t len;
+   char auth[512];
+ } request;
+@@ -1402,6 +1411,7 @@ static int read_request(int fd, request *r) {
+     else if (kn == 17 && !strncasecmp(line, "Transfer-Encoding", 17) && vn >= 7 && !strncasecmp(v, "chunked", 7)) r->chunked = 1;
+     else if (kn == 6 && !strncasecmp(line, "Expect", 6) && vn >= 12 && !strncasecmp(v, "100-continue", 12)) r->expect100 = 1;
+     else if (kn == 13 && !strncasecmp(line, "Authorization", 13)) snprintf(r->auth, sizeof r->auth, "%.*s", (int)vn, v);
++    else if (kn == 17 && !strncasecmp(line, "X-Inkling-Prefill", 17) && vn == 1 && v[0] == '1') r->prefill_progress = 1;
+     else if (kn == 10 && !strncasecmp(line, "User-Agent", 10)) {
+       if (vn >= 9 && !strncasecmp(v, "opencode/", 9)) r->agent = AGENT_OPENCODE;
+       else if (vn >= 4 && !strncasecmp(v, "omp/", 4)) r->agent = AGENT_OMP;
+@@ -1680,6 +1690,7 @@ static void handle_chat(int fd, const request *r) {
+   }
+   const jval *st = json_get(root, "stream");
+   j->stream = st && st->t == J_TRUE;
++  j->prefill_progress = j->stream && r->prefill_progress;
+   const jval *so = json_get(root, "stream_options"), *iu = json_get(so, "include_usage");
+   j->usage = iu && iu->t == J_TRUE;
+   int think = O.think;

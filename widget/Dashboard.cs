@@ -422,7 +422,7 @@ internal sealed class Dashboard : Form
         }
     }
 
-    private enum FlowMark { Idle, Active, Compacting }
+    private enum FlowMark { Idle, Queued, Prefill, Active, Compacting }
 
     private sealed class RateArrow : Control
     {
@@ -450,22 +450,37 @@ internal sealed class Dashboard : Form
             float x = Width / 2f, y = Height / 2f;
             float direction = outgoing ? -scale : scale;
             bool highlighted = mark != FlowMark.Idle;
+            Color signal = mark == FlowMark.Compacting ? CompactionSignal : outgoing ? OutputSignal : InputSignal;
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
             if (highlighted)
             {
                 int side = (int)Math.Round(15 * scale);
                 var bounds = new Rectangle((Width - side) / 2, (Height - side) / 2, side, side);
                 using (GraphicsPath shape = Rounded(bounds, (int)Math.Round(4 * scale)))
-                using (Brush fill = new SolidBrush(mark == FlowMark.Compacting ? CompactionSignal : outgoing ? OutputSignal : InputSignal))
-                    e.Graphics.FillPath(fill, shape);
+                {
+                    if (mark == FlowMark.Queued)
+                    {
+                        using (var outline = new Pen(signal, scale)) e.Graphics.DrawPath(outline, shape);
+                    }
+                    else
+                    {
+                        using (var fill = new SolidBrush(signal)) e.Graphics.FillPath(fill, shape);
+                    }
+                }
             }
-            using (Pen arrow = new Pen(highlighted ? Background : IdleSignal, 1.5f * scale))
+            Color ink = mark == FlowMark.Queued ? signal : highlighted ? Background : IdleSignal;
+            using (Pen arrow = new Pen(ink, 1.5f * scale))
             {
                 arrow.LineJoin = LineJoin.Round;
                 if (mark == FlowMark.Compacting)
                 {
                     Chevron(e.Graphics, arrow, x, y - scale, scale, scale);
                     Chevron(e.Graphics, arrow, x, y + scale, scale, -scale);
+                }
+                else if (mark == FlowMark.Prefill)
+                {
+                    Chevron(e.Graphics, arrow, x, y, scale, scale);
+                    Chevron(e.Graphics, arrow, x, y + 4 * scale, scale, scale);
                 }
                 else
                 {
@@ -631,15 +646,24 @@ internal sealed class Dashboard : Form
     private sealed class Meter : Control
     {
         private double used, boundary, output;
-        private bool alert;
+        private double? loaded;
+        private bool alert, loading;
 
-        internal void UpdateBudget(double nextUsed, double nextBoundary, double nextOutput, bool nextAlert)
+        internal void UpdateBudget(double nextUsed, double nextBoundary, double nextOutput, bool nextAlert,
+            bool nextLoading, double? nextLoaded)
         {
-            if (nextUsed == used && nextBoundary == boundary && nextOutput == output && nextAlert == alert) return;
+            if (nextUsed == used && nextBoundary == boundary && nextOutput == output &&
+                nextAlert == alert && nextLoading == loading && nextLoaded == loaded) return;
             used = nextUsed;
             boundary = nextBoundary;
             output = nextOutput;
             alert = nextAlert;
+            loading = nextLoading;
+            loaded = nextLoaded;
+            string description = !loading ? "Used input, available input and output reserve" :
+                loaded.HasValue && used > 0 ? "Context loaded " + (loaded.Value / used).ToString("P0", NumberFormat) :
+                "Loading context";
+            if (AccessibleDescription != description) AccessibleDescription = description;
             Invalidate();
         }
 
@@ -650,8 +674,19 @@ internal sealed class Dashboard : Form
             if (split > 0 && split < Width)
                 using (Brush reserve = new HatchBrush(HatchStyle.ForwardDiagonal, Color.FromArgb(107, 128, 148), Surface))
                     e.Graphics.FillRectangle(reserve, split, 0, Width - split, Height);
-            using (Brush fill = new SolidBrush(alert ? Amber : Mint))
-                e.Graphics.FillRectangle(fill, 0, 0, (int)Math.Round(Width * used), Height);
+            int input = (int)Math.Round(Width * used);
+            if (loading)
+            {
+                using (Brush target = loaded.HasValue ? (Brush)new SolidBrush(Color.FromArgb(87, 65, 36)) :
+                    new HatchBrush(HatchStyle.ForwardDiagonal, Color.FromArgb(122, 95, 55), Surface))
+                    e.Graphics.FillRectangle(target, 0, 0, input, Height);
+                if (loaded.HasValue)
+                    using (Brush fill = new SolidBrush(InputSignal))
+                        e.Graphics.FillRectangle(fill, 0, 0, (int)Math.Round(Width * loaded.Value), Height);
+            }
+            else
+                using (Brush fill = new SolidBrush(alert ? Amber : Mint))
+                    e.Graphics.FillRectangle(fill, 0, 0, input, Height);
             using (Brush generated = new SolidBrush(Generated))
                 e.Graphics.FillRectangle(generated, split, 0, (int)Math.Round(Width * output), Height);
         }
@@ -745,8 +780,8 @@ internal sealed class Dashboard : Form
     private void ApplyView(Dictionary<string, object> view)
     {
         if (view.ContainsKey("models")) ApplyModelRows(Get(view, "models") as object[], Str(view, "selected"));
-        if (view.ContainsKey("activity")) ShowActivity(Str(view, "tone"), Str(view, "flow"),
-            Flag(view, "compacting"), Str(view, "input_hint", "Input idle"));
+        if (view.ContainsKey("activity")) ShowActivity(Str(view, "tone"), Str(view, "input_phase"),
+            Flag(view, "output_active"), Str(view, "input_hint", "Input idle"));
 
         var action = Get(view, "power") as Dictionary<string, object>;
         if (action != null)
@@ -767,7 +802,8 @@ internal sealed class Dashboard : Form
             contextLimit.SetValue(Num(context, "total"));
             meter.UpdateBudget(Num(context, "bar_used").GetValueOrDefault(),
                 Num(context, "bar_boundary").GetValueOrDefault(),
-                Num(context, "bar_generated").GetValueOrDefault(), Flag(context, "bar_alert"));
+                Num(context, "bar_generated").GetValueOrDefault(), Flag(context, "bar_alert"),
+                Flag(context, "bar_loading"), Num(context, "bar_loaded"));
             inputLimitDetail.SetValue(Num(context, "input_limit"));
             outputLimitDetail.SetValue(Num(context, "output_limit"));
         }
@@ -788,11 +824,17 @@ internal sealed class Dashboard : Form
         }
     }
 
-    private void ShowActivity(string tone, string direction, bool compacting, string inputHint)
+    private void ShowActivity(string tone, string inputPhase, bool outgoing, string inputHint)
     {
-        bool incoming = direction == "input" || direction == "both";
-        bool outgoing = direction == "output" || direction == "both";
-        SetArrow(inputArrow, compacting ? FlowMark.Compacting : incoming ? FlowMark.Active : FlowMark.Idle, inputHint);
+        FlowMark inputMark;
+        switch (inputPhase)
+        {
+            case "queued": inputMark = FlowMark.Queued; break;
+            case "prefill": inputMark = FlowMark.Prefill; break;
+            case "compacting": inputMark = FlowMark.Compacting; break;
+            default: inputMark = FlowMark.Idle; break;
+        }
+        SetArrow(inputArrow, inputMark, inputHint);
         SetArrow(outputArrow, outgoing ? FlowMark.Active : FlowMark.Idle, outgoing ? "Generating" : "Output idle");
         power.SetSignal(tone == "pending" ? Amber : tone == "error" ? ErrorColor : Color.Empty);
     }

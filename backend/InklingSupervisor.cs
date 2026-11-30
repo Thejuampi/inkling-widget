@@ -2,6 +2,7 @@ using System;
 using System.Collections;
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Net.Sockets;
@@ -14,13 +15,34 @@ using System.Threading;
 internal static class InklingSupervisor
 {
     internal const int EnginePort = 8090, RelayPort = 8091;
+    internal const int StartupTimeoutMs = 90000;
     private const string StopEvent = @"Local\InklingWidget.Stop";
     private const string EngineVariable = "INKLING_WIDGET_ENGINE";
     private const string InstallVariable = "INKLING_WIDGET_INKLING_DIR";
     private const string ArgumentsVariable = "INKLING_WIDGET_ENGINE_ARGUMENTS";
+    private static readonly object LogGate = new object();
     internal static readonly string CopilotConfig = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Code", "User", "chatLanguageModels.json");
     internal static string EngineLog { get { return Path.Combine(Program.State, "engine.log"); } }
+
+    internal static void Log(string message)
+    {
+        lock (LogGate)
+        {
+            try
+            {
+                string path = Path.Combine(Program.State, "supervisor.log");
+                bool full = File.Exists(path) && new FileInfo(path).Length > 512 * 1024;
+                if (full)
+                    File.Copy(path, Path.Combine(Program.State, "supervisor.previous.log"), true);
+                string entry = DateTimeOffset.Now.ToString("o", CultureInfo.InvariantCulture) + " " + message + Environment.NewLine;
+                if (full) File.WriteAllText(path, entry);
+                else File.AppendAllText(path, entry);
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+    }
 
     [StructLayout(LayoutKind.Sequential)]
     private struct BasicLimits
@@ -217,11 +239,19 @@ internal static class InklingSupervisor
             Process child = null;
             try
             {
+                Log("Starting Inkling.");
                 ProcessStartInfo start = EngineStart();
                 if (RuntimeDiscovery.ListenerPid(EnginePort) != 0 || RuntimeDiscovery.ListenerPid(RelayPort) != 0)
                     throw new InvalidOperationException("An active process is already using an Inkling port.");
                 StateFiles.Publish("runtime.json", Wire.Map("state", "starting", "started", started));
                 StateFiles.Publish("telemetry.json", Wire.Map("requests", new object[0], "sessions", new object[0]));
+                try
+                {
+                    if (File.Exists(EngineLog))
+                        File.Copy(EngineLog, Path.Combine(Program.State, "engine.previous.log"), true);
+                }
+                catch (IOException) { Log("Could not preserve the previous engine log."); }
+                catch (UnauthorizedAccessException) { Log("Could not preserve the previous engine log."); }
                 job = CreateJob();
                 using (var log = new StreamWriter(new FileStream(EngineLog, FileMode.Create, FileAccess.Write, FileShare.ReadWrite)) { AutoFlush = true })
                 using (var relay = new InferenceRelay())
@@ -238,18 +268,25 @@ internal static class InklingSupervisor
                             {
                                 if (Wire.Text(Wire.GetHttp("http://127.0.0.1:" + EnginePort + "/health", 450), "status") == "ok")
                                 {
+                                    if (stop.WaitOne(0)) break;
                                     int pid = RuntimeDiscovery.ListenerPid(EnginePort);
                                     if (pid != 0 && StateFiles.Publish("runtime.json", Wire.Map("state", "running", "started", started, "pid", pid)))
+                                    {
                                         activePid = pid;
+                                        Log("Inkling ready. PID " + pid + ", startup " + startup.ElapsedMilliseconds + " ms.");
+                                        relay.SetReady();
+                                    }
                                 }
-                                if (activePid == 0 && startup.Elapsed.TotalSeconds > 90)
+                                if (activePid == 0 && startup.ElapsedMilliseconds > StartupTimeoutMs)
                                     throw new InvalidOperationException("Inkling took more than 90 seconds to start. Open Logs for details.");
                             }
                             relay.Publish();
                         }
+                        Log("Stop requested.");
                     }
                     finally
                     {
+                        relay.Dispose();
                         RuntimeDiscovery.CloseHandle(job);
                         job = IntPtr.Zero;
                         if (child != null)
@@ -267,9 +304,7 @@ internal static class InklingSupervisor
             finally
             {
                 if (job != IntPtr.Zero) RuntimeDiscovery.CloseHandle(job);
-                if (error != null)
-                    try { File.AppendAllText(Path.Combine(Program.State, "supervisor.log"), error + Environment.NewLine); }
-                    catch (IOException) { }
+                Log(error == null ? "Inkling stopped." : "Inkling error: " + error);
                 StateFiles.Publish("runtime.json", Wire.Map("state", error == null ? "off" : "error", "error", error));
             }
         }

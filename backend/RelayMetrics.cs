@@ -19,6 +19,7 @@ internal sealed class RelayMetrics
     }
 
     private static readonly Regex Queued = new Regex(@"(?m)^\[\d+\] queued: (\d+) prompt tokens, max (\d+) output tokens,");
+    private const string PrefillComment = ": inkling-prefill ";
     private static readonly string[] OutputFields = { "reasoning_content", "content", "tool_calls" };
     private readonly object gate = new object();
     private readonly List<Request> requests = new List<Request>();
@@ -83,6 +84,35 @@ internal sealed class RelayMetrics
     {
         double? sample = Wire.Number(usage, field);
         if (sample.HasValue) values[name] = sample.Value;
+    }
+
+    internal bool ObservePrefill(Request request, string line)
+    {
+        if (!line.StartsWith(PrefillComment, StringComparison.Ordinal)) return false;
+        string[] counts = line.Substring(PrefillComment.Length).Split(' ');
+        uint loaded, total;
+        if ((counts.Length != 2 && counts.Length != 4) ||
+            !UInt32.TryParse(counts[0], NumberStyles.None, CultureInfo.InvariantCulture, out loaded) ||
+            !UInt32.TryParse(counts[1], NumberStyles.None, CultureInfo.InvariantCulture, out total) ||
+            total == 0 || loaded > total) return true;
+        uint computed = 0, elapsed = 0;
+        if (counts.Length == 4 &&
+            (!UInt32.TryParse(counts[2], NumberStyles.None, CultureInfo.InvariantCulture, out computed) ||
+            !UInt32.TryParse(counts[3], NumberStyles.None, CultureInfo.InvariantCulture, out elapsed) ||
+            computed > loaded)) return true;
+        lock (gate)
+        {
+            Json values = request.Values;
+            double? previous = Wire.Number(values, "prefill_loaded");
+            if (Wire.Text(values, "phase") != "prefill" ||
+                previous.HasValue && (loaded <= previous.Value || Wire.Number(values, "prompt") != total))
+                return true;
+            values["prompt"] = (long)total;
+            values["prefill_loaded"] = (long)loaded;
+            if (computed != 0 && elapsed >= 200)
+                values["prefill_rate_live"] = Math.Round(1000.0 * computed / elapsed);
+        }
+        return true;
     }
 
     internal void Observe(Request request, Json item)

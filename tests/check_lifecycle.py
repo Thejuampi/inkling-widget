@@ -49,11 +49,26 @@ def read(name):
         return {}
 
 
-def chat(key, payload):
-    connection = HTTPConnection('127.0.0.1', 8091, timeout=35)
+def relay_health():
+    with socket.socket() as probe:
+        probe.settimeout(0.45)
+        if probe.connect_ex(('127.0.0.1', 8091)) != 0:
+            return None
+    connection = HTTPConnection('127.0.0.1', 8091, timeout=2)
     try:
-        connection.request('POST', '/v1/chat/completions', json.dumps(payload).encode(),
-                           {'X-Inkling-Key': key, 'Content-Type': 'application/json'})
+        connection.request('GET', '/health')
+        return connection.getresponse().status
+    finally:
+        connection.close()
+
+
+def chat(key, payload, open_code_session=None):
+    connection = HTTPConnection('127.0.0.1', 8091, timeout=110)
+    try:
+        headers = {'Authorization': f'Bearer {key}', 'Content-Type': 'application/json'}
+        if open_code_session:
+            headers['X-OpenCode-Session-Id'] = open_code_session
+        connection.request('POST', '/v1/chat/completions', json.dumps(payload).encode(), headers)
         response = connection.getresponse()
         assert response.status == 200, response.status
         usage = None
@@ -82,22 +97,17 @@ def main():
     STATE.mkdir(parents=True, exist_ok=True)
     worker = subprocess.Popen([str(APP), '--supervise'], cwd=ROOT)
     try:
-        eventually(lambda: listening(8090) or worker.poll() is not None, 105)
-        assert worker.poll() is None, read('runtime.json')
-        running = eventually(lambda: (state if (state := read('runtime.json')).get('state') == 'running' else None), 5)
-        view = json.loads(subprocess.check_output([str(APP), '--backend', '--once'], stdin=subprocess.DEVNULL, encoding='utf-8'))
-        assert running['pid'] == view['details']['pid']
-        print('Model and relay ready. PID', running['pid'], flush=True)
+        assert eventually(relay_health, 8) == 503, 'Relay should report startup before the engine accepts requests.'
         groups = json.loads(COPILOT_CONFIG.read_text(encoding='utf-8-sig'))
         key = next(group['apiKey'] for group in groups if group.get('name') == 'Local llama.cpp (compact tools)')
         notes = '\n'.join(f'{line}. Read this synthetic note about testing a local application.' for line in range(700))
-        payload = dict(model='inkling-2-mini-74k', stream=True, stream_options={'include_usage': True},
+        payload = dict(model='inkling-2-mini', stream=True, stream_options={'include_usage': True},
                        max_completion_tokens=256, temperature=0,
                        messages=[{'role': 'user', 'content': notes + '\nWrite a 200-word summary of these notes.'}])
         phases = set()
         prompt_while_active = None
         with ThreadPoolExecutor(max_workers=1) as pool:
-            response = pool.submit(chat, key, payload)
+            response = pool.submit(chat, key, payload, 'startup-regression')
             while not response.done():
                 for row in read('telemetry.json').get('requests', []):
                     phases.add(row['phase'])
@@ -105,6 +115,12 @@ def main():
                         prompt_while_active = row['prompt']
                 time.sleep(0.12)
             usage = response.result()
+        assert relay_health() == 200
+        running = read('runtime.json')
+        assert running.get('state') == 'running', running
+        view = json.loads(subprocess.check_output([str(APP), '--backend', '--once'], stdin=subprocess.DEVNULL, encoding='utf-8'))
+        assert running['pid'] == view['details']['pid']
+        print('OpenCode request submitted during startup completed. Engine PID', running['pid'], flush=True)
         assert {'prefill', 'decode'} <= phases, phases
         assert prompt_while_active == usage['prompt_tokens']
         print('Live phases and prompt count:', sorted(phases), prompt_while_active, flush=True)
@@ -115,7 +131,7 @@ def main():
         telemetry = eventually(lambda: (value if len((value := read('telemetry.json')).get('sessions', [])) == 2
                                        and all(row['phase'] == 'done' for row in value['requests']) else None), 5)
         first, second = telemetry['requests']
-        assert first['input_limit'] == 49152 and first['output_limit'] == 24576
+        assert first['client'] == 'OpenCode' and first['input_limit'] == 237568 and first['output_limit'] == 24576
         assert second['input_limit'] == 106496 and second['output_limit'] == 24576
         assert first['prompt'] == usage['prompt_tokens'] and first['output'] == usage['completion_tokens']
         assert first['prefill_rate'] > 0 and first['decode_rate'] > 0 and first['first_ms'] > 0
