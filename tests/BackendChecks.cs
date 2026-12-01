@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
@@ -387,11 +388,28 @@ internal static class BackendChecks
         finally { engine.Stop(); }
     }
 
+    private static void PromptCacheChecks(string directory)
+    {
+        var start = new ProcessStartInfo();
+        start.EnvironmentVariables.Clear();
+        InklingSupervisor.ConfigurePromptCache(start, null);
+        Check(start.EnvironmentVariables.Count == 0, "Cache configuration must be opt-in.");
+        start.EnvironmentVariables["IE_DISK_QUEUE_GB"] = "0.25";
+        InklingSupervisor.ConfigurePromptCache(start, directory);
+        Check(start.EnvironmentVariables["IE_DISK_CACHE"] == directory &&
+            start.EnvironmentVariables["IE_DISK_RAM_GB"] == "0" && start.EnvironmentVariables["IE_DISK_CACHE_GB"] == "8" &&
+            start.EnvironmentVariables["IE_DISK_PINNED_GB"] == "0.125" && start.EnvironmentVariables["IE_DISK_QUEUE_GB"] == "0.25",
+            "Managed cache defaults must honor explicit engine settings.");
+        InklingSupervisor.ConfigurePromptCache(start, directory + "-other");
+        Check(start.EnvironmentVariables["IE_DISK_CACHE"] == directory, "Preserve an existing engine cache path.");
+    }
+
     private static void Main(string[] args)
     {
         if (args.Length != 2) throw new ArgumentException("Pass an isolated test directory and the native OpenCode profile.");
         Environment.SetEnvironmentVariable("INKLING_WIDGET_STATE", args[0]);
         AdapterChecks();
+        PromptCacheChecks(args[0]);
         ProjectionChecks();
         CopilotChecks(args[0]);
         RelayChecks();

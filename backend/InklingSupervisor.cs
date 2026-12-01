@@ -198,6 +198,7 @@ internal static class InklingSupervisor
     private static Process LaunchEngine(IntPtr job, ProcessStartInfo start, StreamWriter log)
     {
         start.UseShellExecute = false;
+        ConfigurePromptCache(start, ConfiguredPath("INKLING_WIDGET_PROMPT_CACHE"));
         start.CreateNoWindow = true;
         start.RedirectStandardOutput = start.RedirectStandardError = true;
         var child = new Process { StartInfo = start };
@@ -224,6 +225,17 @@ internal static class InklingSupervisor
             child.Dispose();
             throw;
         }
+    }
+
+    internal static void ConfigurePromptCache(ProcessStartInfo start, string directory)
+    {
+        if (directory == null || !String.IsNullOrEmpty(start.EnvironmentVariables["IE_DISK_CACHE"])) return;
+        start.EnvironmentVariables["IE_DISK_CACHE"] = directory;
+        var env = start.EnvironmentVariables;
+        if (env["IE_DISK_CACHE_GB"] == null) env["IE_DISK_CACHE_GB"] = "8";
+        if (env["IE_DISK_RAM_GB"] == null) env["IE_DISK_RAM_GB"] = "0";
+        if (env["IE_DISK_PINNED_GB"] == null) env["IE_DISK_PINNED_GB"] = "0.125";
+        if (env["IE_DISK_QUEUE_GB"] == null) env["IE_DISK_QUEUE_GB"] = "0.125";
     }
 
     internal static void Supervise()

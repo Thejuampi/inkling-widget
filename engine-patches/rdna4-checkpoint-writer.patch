@@ -1,0 +1,218 @@
+diff --git a/engine/src/gen.c b/engine/src/gen.c
+--- a/engine/src/gen.c
++++ b/engine/src/gen.c
+@@ -4371,13 +4371,33 @@
+   return 1;
+ }
+ 
+-static void dc_queue(dc_job **head, dc_job **tail, char type, uint64_t hash, dc_mem m, uint32_t pos, int pack, int lz4) {
++static int dc_write_one(dcache *d);
++static void dc_nap(void);
++
++/* One engine thread produces images. Count writes in flight as well as queued
++ * writes. A snapshot larger than the budget can proceed once the queue drains. */
++static dc_mem dc_stage_buffer(dcache *d, size_t bytes) {
++  for (;;) {
++    dc_lk(d, 1);
++    const uint64_t queued = d->qbytes;
++    dc_lk(d, 0);
++    if (!queued || (queued <= d->queue_limit && bytes <= d->queue_limit - queued)) return dc_get(d, bytes);
++    if (!dc_write_one(d)) dc_nap();
++  }
++}
++static void dc_queue(gen_ctx *c, char type, uint64_t hash, dc_mem m, uint32_t pos, int pack) {
++  dcache *d = c->dc;
+   dc_job *j = calloc(1, sizeof *j);
+   if (!j) ie_die("disk cache: out of memory");
+-  j->type = type, j->hash = hash, j->img = m, j->pos = pos, j->pack = (uint8_t)pack, j->lz4 = (uint8_t)lz4, j->qb = m.len;
+-  if (*tail) (*tail)->next = j;
+-  else *head = j;
+-  *tail = j;
++  j->type = type, j->hash = hash, j->img = m, j->pos = pos, j->pack = (uint8_t)pack, j->lz4 = d->lz4_on, j->qb = m.len;
++  dc_lk(d, 1);
++  const int wake = !d->qh;
++  if (d->qt) d->qt->next = j;
++  else d->qh = j;
++  d->qt = j;
++  d->qbytes += m.len;
++  dc_lk(d, 0);
++  if (wake && c->disk_kick) c->disk_kick();
+ }
+ /* the header page, the tokens and the zero padding of a file image (the snapshot and rows are written by the caller) */
+ static void dc_fill(char *img, const dc_head *h, const uint32_t *toks, const dc_lay *L) {
+@@ -4433,32 +4453,26 @@
+   dc_ht_insert(d, d->n - 1u);
+   dc_lk(d, 0);
+   /* the copies (the GPU's rows, the snapshot), outside the lock */
+-  dc_job *qh = NULL, *qt = NULL;
+   uint64_t staged = 0;
+   dc_lay Lk, Le;
+   dc_layout(d, 'k', 0, 0, &Lk), dc_layout(d, 'e', pos, 0, &Le);
+   for (uint32_t k = 0; k < nb; k++) {
+     if (!miss[k]) continue;
+-    dc_mem m = dc_get(d, Lk.total);
++    dc_mem m = dc_stage_buffer(d, Lk.total);
+     const dc_head h = {0x4B435049u, DCACHE_VERSION, d->sig, ch[k], (k + 1) * d->block, 0, 0, d->block, d->rowb, d->snapb, 0, 0};
+     dc_fill(m.p, &h, t + (size_t)k * d->block, &Lk);
+     b->kv_io(b, 1, k * d->block, d->block, m.p + Lk.rows_off);
+-    dc_queue(&qh, &qt, 'k', ch[k], m, h.pos, 0, d->lz4_on);
++    dc_queue(c, 'k', ch[k], m, h.pos, 0);
+     staged += m.len;
+   }
+-  dc_mem m = dc_get(d, Le.total);
++  dc_mem m = dc_stage_buffer(d, Le.total);
+   const dc_head h = {0x45435049u, DCACHE_VERSION, d->sig, eh, pos, (uint32_t)c->ck[i].kind, c->ck[i].h, d->block, d->rowb, d->snapb, 0, flags};
+   dc_fill(m.p, &h, t, &Le);
+   b->snap_io(b, c->ck[i].slot, 1, m.p + Le.snap_off, pos);
+   b->kv_io(b, 1, nb * d->block, tail, m.p + Le.rows_off);
+-  dc_queue(&qh, &qt, 'e', eh, m, pos, flags != 0, d->lz4_on);
++  dc_queue(c, 'e', eh, m, pos, flags != 0);
+   staged += m.len;
+   free(ch), free(miss);
+-  dc_lk(d, 1);
+-  if (d->qt) d->qt->next = qh;
+-  else d->qh = qh;
+-  d->qt = qt, d->qbytes += staged;
+-  dc_lk(d, 0);
+   return staged;
+ }
+ 
+@@ -5115,11 +5129,6 @@
+ }
+ /* queue checkpoint i; the bytes (0: it was on disk already) */
+ static uint64_t dp_stage1(gen_ctx *c, uint32_t i) {
+-  dcache *d = c->dc;
+-  dc_lk(d, 1);
+-  const uint64_t q = d->qbytes;
+-  dc_lk(d, 0);
+-  if (q > d->queue_limit) gen_disk_write(c); /* the writer is behind: help */
+   c->ck[i].disk = 1;
+   return dc_stage(c, i);
+ }
+diff --git a/engine/tools/dcache_io_check.c b/engine/tools/dcache_io_check.c
+--- a/engine/tools/dcache_io_check.c
++++ b/engine/tools/dcache_io_check.c
+@@ -79,7 +79,7 @@
+     b->st[i] = v;
+   }
+   for (size_t i = 0; i < (size_t)M.n_rec * 4 * M.conv_dim; i++) b->ring[i] = frnd();
+-  B->snap(B, 1, 0, -1);
++  B->snap(B, 1, 0, -1, pos);
+ }
+ static void stage(uint32_t pos, int kind) {
+   C.ck[0].pos = pos, C.ck[0].slot = 0, C.ck[0].kind = kind, C.ck[0].h = 0, C.ck[0].disk = 0, C.n_ck = 1;
+@@ -208,7 +208,7 @@
+   for (size_t i = 0; i < (size_t)M.n_rec * 4 * M.conv_dim; i++) b->ring[i] = (float)(i % 97);
+   rs = 7;
+   for (uint32_t i = 0; i < pos; i++) toks[i] = rnd() % 1000u;
+-  B->snap(B, 1, 0, -1);
++  B->snap(B, 1, 0, -1, pos);
+   const char *modes[4] = {"IE_DISK_DIRECT=1", "IE_DISK_DIRECT=0", "IE_DISK_DIRECT=1", "IE_DISK_DIRECT=1"};
+   for (int mode = 0; mode < 4; mode++) {
+     set_env(modes[mode]);
+@@ -264,7 +264,7 @@
+       B->snap_io(B, 0, 1, buf, pos);
+       wipe_live();
+       B->snap_io(B, 2, 0, buf, pos);
+-      B->snap(B, 0, 2, -1);
++      B->snap(B, 0, 2, -1, pos);
+       double rel;
+       state_err(&ref, &rel);
+       char what[100];
+@@ -274,17 +274,24 @@
+     free(buf), free_copy(&ref);
+   }
+ 
+-  printf("file format v2, hit counter, RAM tier\n");
++  printf("raw file format, hit counter, RAM tier\n");
+   set_env("IE_DISK_RAM_GB=0"); /* no RAM tier: loads read the disk */
+   open_cache();
+   const uint32_t pos1 = 100; /* 6 blocks of 16 and a tail of 4 */
+-  stage_write(2, pos1, GEN_CK_EVERY);
++  /* Without a background writer, staging a checkpoint that exceeds the
++   * budget must drain its blocks before allocating the final snapshot. */
++  C.dc->queue_limit = 1;
++  make_state(2, pos1);
++  stage(pos1, GEN_CK_EVERY);
++  want(C.dc->qh && C.dc->qh == C.dc->qt && C.dc->qh->type == 'e' &&
++       C.dc->qbytes == C.dc->qh->qb, "oversized snapshot occupies the queue alone");
++  gen_disk_write(&C);
+   copy_t ref = save_live();
+   {
+     dc_head h;
+     size_t sz;
+     const uint64_t eh = dc_ehash(C.dc, toks, pos1);
+-    want(read_head(eh, 'e', &h, &sz) && h.version == 2 && h.pos == pos1 && h.hits == 0 && h.flags == 0 && sizeof(dc_head) == 64, "checkpoint header: version 2, pos, hits 0, flags 0, 64 bytes");
++    want(read_head(eh, 'e', &h, &sz) && h.version == DCACHE_VERSION && h.pos == pos1 && h.hits == 0 && h.flags == 0 && sizeof(dc_head) == 64, "checkpoint header: current raw version, pos, hits 0, flags 0, 64 bytes");
+     dc_lay L;
+     dc_layout(C.dc, 'e', pos1, 0, &L);
+     want(sz == L.total && sz % 4096 == 0 && L.snap_off % 4096 == 0 && L.rows_off % 4096 == 0 && L.tok_off == 4096, "checkpoint file: size and section offsets are multiples of 4096");
+@@ -303,7 +310,7 @@
+   {
+     wipe_live();
+     int r = load(pos1, 1);
+-    B->snap(B, 0, 1, -1);
++    B->snap(B, 0, 1, -1, pos1);
+     double rel;
+     state_err(&ref, &rel);
+     want(r == 0 && same_rows(&ref, pos1) && rel == 0 && ring_ok(&ref, pos1), "load from the disk: KV rows, state and ring slots as saved");
+@@ -331,7 +338,7 @@
+     clear_dir(); /* the files are gone; the list still has them */
+     wipe_live();
+     int r = load(pos1, 1);
+-    B->snap(B, 0, 1, -1);
++    B->snap(B, 0, 1, -1, pos1);
+     double rel;
+     state_err(&ref, &rel);
+     want(r == 0 && same_rows(&ref, pos1) && rel == 0 && ring_ok(&ref, pos1), "load from RAM with the files deleted: everything as saved");
+@@ -388,7 +395,7 @@
+     printf("    snapshot %zu bytes as f32, %zu as int16 (file %zu against %zu)\n", C.dc->snapb, C.dc->snap16b, L16.total, L32.total);
+     wipe_live();
+     int r = load(pos1, 1);
+-    B->snap(B, 0, 1, -1);
++    B->snap(B, 0, 1, -1, pos1);
+     double rel, worst = state_err(&ref, &rel);
+     want(r == 0 && same_rows(&ref, pos1) && ring_ok(&ref, pos1), "load: KV rows, ring slots exact");
+     printf("    worst state error %.3g; relative to the allowed amax/65534 per 128 values: %.3f\n", worst, rel);
+@@ -398,7 +405,7 @@
+     want(count_files('e') == 1 && C.dc->f[dc_find(C.dc, 'e', eh)].flags == 1 && count_files('k') == 6, "reopened: the int16 checkpoint and its 6 blocks are listed");
+     wipe_live();
+     r = load(pos1, 1);
+-    B->snap(B, 0, 1, -1);
++    B->snap(B, 0, 1, -1, pos1);
+     double rel2;
+     state_err(&ref, &rel2);
+     want(r == 0 && rel2 == rel, "and loads the same state");
+@@ -412,7 +419,7 @@
+     open_cache(); /* a flag-0 file is read by a cache that writes flag 1 */
+     wipe_live();
+     r = load(pos1, 1);
+-    B->snap(B, 0, 1, -1);
++    B->snap(B, 0, 1, -1, pos1);
+     state_err(&ref, &rel);
+     want(r == 0 && rel == 0, "a file without the flag loads exactly, also with IE_DISK_STATE16=1");
+     close_cache(), clear_dir();
+@@ -488,9 +495,9 @@
+         rs = (100 + j) * 2654435761ull + 12345u;
+         for (uint32_t t = 0; t < seedpos[j]; t++) toks[t] = rnd() % 1000u;
+         wipe_live();
+-        for (int tries = 0; tries < 5000 && !dc_best(C.dc, toks, seedpos[j], 0, 0, &(uint64_t){0}, &(uint32_t){0}, &(uint32_t){0}, &(uint32_t){0}); tries++) nap();
++        for (int tries = 0; tries < 5000 && !dc_best(C.dc, toks, seedpos[j], 0, 0, &(uint64_t){0}, &(uint32_t){0}, &(uint32_t){0}, &(uint32_t){0}, 0, &(uint32_t){0}); tries++) nap();
+         const int r = load(seedpos[j], 1);
+-        B->snap(B, 0, 1, -1);
++        B->snap(B, 0, 1, -1, seedpos[j]);
+         double rel;
+         state_err(&keep[j], &rel);
+         okc += r == 0 && same_rows(&keep[j], seedpos[j]) && rel == 0;
+diff --git a/engine/build-win.sh b/engine/build-win.sh
+--- a/engine/build-win.sh
++++ b/engine/build-win.sh
+@@ -219,7 +219,7 @@
+ 
+ echo "== disk prompt cache: which checkpoints go to disk, and when; the files, the RAM tier, eviction (CPU)"
+ "$GCC" $HOST_CFLAGS -o "$B/dcache_policy_check.exe" tools/dcache_policy_check.c src/common.c src/gguf.c src/model.c src/plan.c src/cpu.c src/hip.c src/gen.c prof/sm_profiler.c -lm
+-"$GCC" $HOST_CFLAGS -o "$B/dcache_io_check.exe" tools/dcache_io_check.c src/common.c src/gguf.c src/model.c src/plan.c prof/sm_profiler.c -lm -lpthread
++"$GCC" $HOST_CFLAGS -o "$B/dcache_io_check.exe" tools/dcache_io_check.c src/common.c src/gguf.c src/model.c src/plan.c src/hip.c prof/sm_profiler.c -lm -lpthread
+ mkdir -p "$B/dc-test"
+ for m in tiny-qwen2 tiny-llama-k; do "$(w "$ROOT/$B/dcache_policy_check.exe")" "$B/$m.gguf" "$B/dc-test"; done
+ "$(w "$ROOT/$B/dcache_io_check.exe")" "$B/dc-test"

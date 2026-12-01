@@ -31,6 +31,7 @@ Set the following Windows user environment variables for your installation, then
 | `INKLING_WIDGET_ENGINE` | Full path to `ie-serve.exe` |
 | `INKLING_WIDGET_ENGINE_ARGUMENTS` | JSON array of argument strings for direct engine launch |
 | `INKLING_WIDGET_INKLING_DIR` | Directory containing `start-inkling-rdna4.ps1` when using an existing launcher |
+| `INKLING_WIDGET_PROMPT_CACHE` | Optional private local SSD directory for the managed engine's prompt checkpoints |
 
 #### Live context loading
 
@@ -43,6 +44,16 @@ git -C "<rdna4-checkout>" apply --whitespace=nowarn "<widget-checkout>/engine-pa
 ```
 
 Standalone engines without the patch still supply their final usage metrics.
+
+#### Resuming a chat after another agent runs
+
+The [checkpoint writer patch](engine-patches/rdna4-checkpoint-writer.patch) applies to the same RDNA4 revision. It lets the engine write completed blocks while it copies the next ones from the GPU. The write queue applies backpressure within a single long checkpoint. A snapshot larger than the queue budget proceeds on its own.
+
+```powershell
+git -C "<rdna4-checkout>" apply "<widget-checkout>/engine-patches/rdna4-checkpoint-writer.patch"
+```
+
+When `INKLING_WIDGET_PROMPT_CACHE` is set, the widget passes the path to its engine with an 8 GB disk budget, no permanent RAM tier, a 125 MB write queue and a 125 MB pinned buffer budget. Cached files contain prompt tokens. An existing engine cache configuration takes precedence. After rebuilding the engine, its `dcache_io_check` test exercises bounded writes, exact restores and concurrent reads and writes. The runtime log reports the prefix length restored on a session switch.
 
 ### OpenCode Desktop
 
