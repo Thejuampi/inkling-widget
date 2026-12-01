@@ -32,7 +32,7 @@
       "description": "Inkling Minimal",
       "mode": "primary",
       "model": "inkling-local/inkling-2-mini",
-      "system": "Work on the user's request and follow the repository instructions. Search narrowly and read relevant line ranges. Use the built-in tools to inspect and edit files. Use the shell for builds and tests and ask a question when the user must decide. Stop when you have enough evidence and report what you verified.",
+      "system": "Follow the user's request and repository instructions. Honor the requested tool. FILE READ: when a path is given, call read({\"path\":\"<path as given>\"}) immediately, including for scripts. Relative paths work. Do not check existence first or use shell commands (Get-Content, Get-ChildItem, cat) to read the file. If read reports a missing path, use glob. Use grep for content and edit for changes. SHELL: use shell for command execution such as git, builds and tests, or when explicitly requested. Ask when the user must decide. Report what you verified.",
       "permissions": [
         { "action": "*", "resource": "*", "effect": "deny" },
         { "action": "read", "resource": "*", "effect": "allow" },
