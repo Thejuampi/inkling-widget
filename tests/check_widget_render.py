@@ -55,7 +55,33 @@ def snapshots(executable, destination):
                        creationflags=subprocess.CREATE_NO_WINDOW)
         with Image.open(render) as image:
             images.append(image.convert('RGB'))
+    # A checked version can differ from both the running version and the focused row.
+    details['kernel'].update(selected='r87-iq4', active='r87', override=True,
+                             versions=[{'key': key, 'available': True} for key in ('r87', 'r87-iq4')])
+    fixture = destination / 'kernel-menu.json'
+    fixture.write_text(json.dumps(details), encoding='utf-8')
+    popup = destination / 'kernel-menu.png'
+    subprocess.run([str(executable), '--snapshot-kernel-menu', str(popup), str(fixture)],
+                   check=True, timeout=12, creationflags=subprocess.CREATE_NO_WINDOW)
+    with Image.open(popup) as img:
+        check_kernel_menu(img.convert('RGB'))
     return images
+
+
+def check_kernel_menu(menu):
+    import ctypes
+    class HighContrast(ctypes.Structure):
+        _fields_ = [('size', ctypes.c_uint32), ('flags', ctypes.c_uint32), ('scheme', ctypes.c_void_p)]
+    settings = HighContrast(size=ctypes.sizeof(HighContrast))
+    if ctypes.windll.user32.SystemParametersInfoW(0x0042, settings.size, ctypes.byref(settings), 0) and settings.flags & 1:
+        return  # Windows supplies the user's high-contrast colors.
+    pixels = menu.width * menu.height
+    counts = {color: n for n, color in menu.getcolors(pixels)}
+    if counts.get((29, 37, 44), 0) < pixels * .45 or counts.get((51, 63, 73), 0) < pixels * .07:
+        raise AssertionError("The open kernel menu needs the widget's surface and keyboard focus highlight.")
+    gutter = menu.crop((0, 0, menu.width // 5, menu.height))
+    if not any(g > r + 50 and g > b + 15 for _, (r, g, b) in gutter.getcolors(pixels)):
+        raise AssertionError("The selected kernel must have a mint check in the menu gutter.")
 
 
 def check_prefill(early, late, counts):

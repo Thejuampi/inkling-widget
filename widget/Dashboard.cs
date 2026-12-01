@@ -54,9 +54,9 @@ internal static class Program
         }
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
-        if ((args.Length == 2 || args.Length == 3) && (args[0] == "--snapshot" || args[0] == "--snapshot-details"))
+        if ((args.Length == 2 || args.Length == 3) && (args[0] == "--snapshot" || args[0] == "--snapshot-details" || args[0] == "--snapshot-kernel-menu"))
         {
-            using (Dashboard widget = new Dashboard()) widget.SaveSnapshot(args[1], args[0] == "--snapshot-details",
+            using (Dashboard widget = new Dashboard()) widget.SaveSnapshot(args[1], args[0],
                 args.Length == 3 ? args[2] : null);
             return;
         }
@@ -196,6 +196,9 @@ internal sealed class Dashboard : Form
         detailsToggle.Click += delegate { ToggleDetails(); };
         kernelButton = AddButton("Kernel  ▾", 194, 209, 176, 26, false, true);
         kernelButton.AccessibleName = "Kernel version";
+        kernelMenu.Font = modelList.Font;
+        kernelMenu.ShowImageMargin = false;
+        kernelMenu.ShowCheckMargin = true;
         kernelButton.Click += delegate { OpenKernelMenu(); };
         detailControls.Add(kernelButton);
         int detailsTop = detailsToggle.Bottom + 15;
@@ -781,6 +784,11 @@ internal sealed class Dashboard : Form
 
     private void OpenKernelMenu()
     {
+        if (SystemInformation.HighContrast)
+            kernelMenu.RenderMode = ToolStripRenderMode.System;
+        else if (!(kernelMenu.Renderer is KernelMenuRenderer))
+            kernelMenu.Renderer = new KernelMenuRenderer();
+        kernelMenu.MinimumSize = new Size(kernelButton.Width, 0);
         while (kernelMenu.Items.Count != 0) kernelMenu.Items[0].Dispose();
         var rows = Get(kernelView, "versions") as object[] ?? new object[0];
         if (!String.IsNullOrEmpty(kernelError))
@@ -805,6 +813,58 @@ internal sealed class Dashboard : Form
             if (file != null) SendCommand("kernel_import", file: file);
         });
         kernelMenu.Show(kernelButton, new Point(0, kernelButton.Height));
+    }
+
+    private sealed class KernelMenuRenderer : ToolStripRenderer
+    {
+        protected override void OnRenderToolStripBackground(ToolStripRenderEventArgs e)
+        {
+            e.Graphics.Clear(Surface);
+        }
+
+        protected override void OnRenderToolStripBorder(ToolStripRenderEventArgs e)
+        {
+            using (var pen = new Pen(Line))
+                e.Graphics.DrawRectangle(pen, 0, 0, e.ToolStrip.Width - 1, e.ToolStrip.Height - 1);
+        }
+
+        protected override void OnRenderMenuItemBackground(ToolStripItemRenderEventArgs e)
+        {
+            if (!e.Item.Selected || !e.Item.Enabled) return;
+            int inset = Math.Max(2, e.Item.Height / 8);
+            var bounds = new Rectangle(inset, 1, e.Item.Width - 2 * inset, e.Item.Height - 2);
+            using (var path = Rounded(bounds, inset + 1))
+            using (var fill = new SolidBrush(Line))
+                e.Graphics.FillPath(fill, path);
+        }
+
+        protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e)
+        {
+            e.TextColor = e.Item.Enabled ? TextColor : Muted;
+            base.OnRenderItemText(e);
+        }
+
+        protected override void OnRenderItemCheck(ToolStripItemImageRenderEventArgs e)
+        {
+            var box = e.ImageRectangle;
+            float x = box.X + box.Width * .5f, y = box.Y + box.Height * .5f;
+            float size = Math.Min(box.Width, box.Height) * .32f;
+            var saved = e.Graphics.Save();
+            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            using (var pen = new Pen(Mint, Math.Max(1.6f, size / 3f)) {
+                StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round })
+                e.Graphics.DrawLines(pen, new[] {
+                    new PointF(x - size, y), new PointF(x - size / 3, y + size * .6f),
+                    new PointF(x + size, y - size * .7f) });
+            e.Graphics.Restore(saved);
+        }
+
+        protected override void OnRenderSeparator(ToolStripSeparatorRenderEventArgs e)
+        {
+            int inset = Math.Max(6, e.Item.Font.Height / 2);
+            using (var pen = new Pen(Line))
+                e.Graphics.DrawLine(pen, inset, e.Item.Height / 2, e.Item.Width - inset, e.Item.Height / 2);
+        }
     }
 
     private static Dictionary<string, object> ParseView(string wire)
@@ -966,13 +1026,13 @@ internal sealed class Dashboard : Form
     private static bool Flag(Dictionary<string, object> row, string key) { return Get(row, key) is bool && (bool)Get(row, key); }
     private static string Format(double? value, string format = "N0") { return value.HasValue ? value.Value.ToString(format, NumberFormat) : "—"; }
 
-    internal void SaveSnapshot(string path, bool details, string fixture)
+    internal void SaveSnapshot(string path, string mode, string fixture)
     {
         renderingSnapshot = true;
         ShowInTaskbar = false;
         Location = new Point(SystemInformation.VirtualScreen.Right + 20, SystemInformation.VirtualScreen.Top);
         Show();
-        if (details) ToggleDetails();
+        if (mode != "--snapshot") ToggleDetails();
         if (fixture != null)
             ApplyView(ParseView(File.ReadAllText(fixture)));
         else using (var snapshot = Process.Start(BackendStart("--once")))
@@ -984,10 +1044,19 @@ internal sealed class Dashboard : Form
             ApplyView(view);
         }
         Application.DoEvents();
-        using (Bitmap bitmap = new Bitmap(Width, Height))
+        Control target = this;
+        if (mode == "--snapshot-kernel-menu")
         {
-            DrawToBitmap(bitmap, new Rectangle(0, 0, Width, Height));
+            OpenKernelMenu();
+            kernelMenu.Items[0].Select();
+            Application.DoEvents();
+            target = kernelMenu;
+        }
+        using (Bitmap bitmap = new Bitmap(target.Width, target.Height))
+        {
+            target.DrawToBitmap(bitmap, new Rectangle(Point.Empty, target.Size));
             bitmap.Save(path, System.Drawing.Imaging.ImageFormat.Png);
         }
+        if (target == kernelMenu) kernelMenu.Close();
     }
 }
