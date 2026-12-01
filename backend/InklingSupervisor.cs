@@ -76,9 +76,15 @@ internal static class InklingSupervisor
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool TerminateProcess(IntPtr process, uint exitCode);
 
+    internal static string Setting(string variable)
+    {
+        return Environment.GetEnvironmentVariable(variable) ??
+            Environment.GetEnvironmentVariable(variable, EnvironmentVariableTarget.User);
+    }
+
     private static string ConfiguredPath(string variable)
     {
-        string value = Environment.GetEnvironmentVariable(variable);
+        string value = Setting(variable);
         if (String.IsNullOrWhiteSpace(value) || !Path.IsPathRooted(value) ||
             (value.Length > 1 && value[1] == ':' && (value.Length < 3 || value[2] != '\\' && value[2] != '/')) ||
             (value[0] == '\\' && (value.Length < 2 || value[1] != '\\')) || value[0] == '/') return null;
@@ -161,7 +167,7 @@ internal static class InklingSupervisor
     {
         string engine = RequirePath(EngineVariable);
         if (!File.Exists(engine)) throw new InvalidOperationException("Missing Inkling executable at " + engine);
-        string engineArguments = Environment.GetEnvironmentVariable(ArgumentsVariable);
+        string engineArguments = Setting(ArgumentsVariable);
         if (!String.IsNullOrWhiteSpace(engineArguments))
         {
             IList args;
@@ -253,6 +259,13 @@ internal static class InklingSupervisor
             {
                 Log("Starting Inkling.");
                 ProcessStartInfo start = EngineStart();
+                foreach (DictionaryEntry setting in Environment.GetEnvironmentVariables(EnvironmentVariableTarget.User))
+                {
+                    string name = (string)setting.Key;
+                    if (name.StartsWith("IE_", StringComparison.OrdinalIgnoreCase) && start.EnvironmentVariables[name] == null)
+                        start.EnvironmentVariables[name] = (string)setting.Value;
+                }
+                string expectedKernel = new KernelVersions().Configure(start);
                 if (RuntimeDiscovery.ListenerPid(EnginePort) != 0 || RuntimeDiscovery.ListenerPid(RelayPort) != 0)
                     throw new InvalidOperationException("An active process is already using an Inkling port.");
                 StateFiles.Publish("runtime.json", Wire.Map("state", "starting", "started", started));
@@ -272,6 +285,7 @@ internal static class InklingSupervisor
                     {
                         child = LaunchEngine(job, start, log);
                         var startup = Stopwatch.StartNew();
+                        Stopwatch awaitingKernelLog = null;
                         int activePid = 0;
                         while (!stop.WaitOne(450))
                         {
@@ -282,7 +296,15 @@ internal static class InklingSupervisor
                                 {
                                     if (stop.WaitOne(0)) break;
                                     int pid = RuntimeDiscovery.ListenerPid(EnginePort);
-                                    if (pid != 0 && StateFiles.Publish("runtime.json", Wire.Map("state", "running", "started", started, "pid", pid)))
+                                    string loaded = KernelVersions.Loaded(EngineLog, start.WorkingDirectory, started);
+                                    if (expectedKernel != null && loaded == null)
+                                    {
+                                        if (awaitingKernelLog == null) awaitingKernelLog = Stopwatch.StartNew();
+                                        if (awaitingKernelLog.ElapsedMilliseconds < 3000) continue;
+                                    }
+                                    if (expectedKernel != null && loaded != expectedKernel)
+                                        throw new InvalidOperationException("The engine did not confirm the selected kernel. Open Logs for details.");
+                                    if (pid != 0 && StateFiles.Publish("runtime.json", Wire.Map("state", "running", "started", started, "pid", pid, "kernel_sha256", loaded)))
                                     {
                                         activePid = pid;
                                         Log("Inkling ready. PID " + pid + ", startup " + startup.ElapsedMilliseconds + " ms.");
@@ -310,6 +332,7 @@ internal static class InklingSupervisor
                 }
             }
             catch (InvalidOperationException reason) { error = reason.Message; }
+            catch (InvalidDataException reason) { error = reason.Message; }
             catch (Win32Exception reason) { error = reason.Message; }
             catch (IOException reason) { error = reason.Message; }
             catch (UnauthorizedAccessException reason) { error = reason.Message; }

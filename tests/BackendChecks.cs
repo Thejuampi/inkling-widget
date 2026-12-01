@@ -404,11 +404,71 @@ internal static class BackendChecks
         Check(start.EnvironmentVariables["IE_DISK_CACHE"] == directory, "Preserve an existing engine cache path.");
     }
 
+    private static void KernelChecks(string directory)
+    {
+        string catalogDir = Directory.CreateDirectory(Path.Combine(directory, "workbench", "rdna4")).FullName;
+        string cache = Directory.CreateDirectory(Path.Combine(directory, "workbench", "work", "kernel-cache")).FullName;
+        string file = Path.Combine(catalogDir, "kernel-versions.json");
+        string engine = Environment.GetEnvironmentVariable("INKLING_WIDGET_ENGINE");
+        string args = Environment.GetEnvironmentVariable("INKLING_WIDGET_ENGINE_ARGUMENTS");
+        string env = Environment.GetEnvironmentVariable("IE_INKLING_KERNELS");
+        try
+        {
+            Environment.SetEnvironmentVariable("INKLING_WIDGET_ENGINE", Path.Combine(directory, "ie-serve.exe"));
+            Environment.SetEnvironmentVariable("INKLING_WIDGET_ENGINE_ARGUMENTS", "[\"--hsaco\",\"ie_kernels.hsaco\"]");
+            Environment.SetEnvironmentVariable("IE_INKLING_KERNELS", null);
+            var rows = new Json();
+            var digests = new List<string>();
+            foreach (string name in new[] { "stable", "candidate" })
+            {
+                byte[] bytes = Encoding.ASCII.GetBytes(name);
+                string digest;
+                using (var sha = System.Security.Cryptography.SHA256.Create())
+                    digest = BitConverter.ToString(sha.ComputeHash(bytes)).Replace("-", "").ToLowerInvariant();
+                digests.Add(digest);
+                rows[name] = Wire.Map("sha256", digest);
+                File.WriteAllBytes(Path.Combine(cache, digest + ".hsaco"), bytes);
+                if (name == "stable") File.WriteAllBytes(KernelVersions.DefaultModule(), bytes);
+            }
+            File.WriteAllText(file, Wire.Serializer().Serialize(Wire.Map("target", "gfx1201", "versions", rows)));
+            var kernels = new KernelVersions();
+            kernels.Import(file);
+            Json running = Wire.Map("started", 10L, "kernel_sha256", digests[0]);
+            Expect(kernels.View(running, true), "selected", "stable");
+            kernels.Select("candidate", null);
+            Json view = new KernelVersions().View(running, true);
+            Expect(view, "active", "stable");
+            Expect(view, "selected", "candidate");
+            var proc = new ProcessStartInfo();
+            Check(new KernelVersions().Configure(proc) == digests[1], "Persist selected kernel across launches.");
+            string module = proc.EnvironmentVariables["IE_INKLING_KERNELS"];
+            Check(File.ReadAllText(module) == "candidate", "Pass selected bytes to the engine.");
+            File.WriteAllText(module, "changed");
+            try { kernels.Configure(proc); throw new Exception("Corrupt module accepted."); }
+            catch (InvalidDataException) { }
+            kernels.Select("stable", null);
+            Check(new KernelVersions().Configure(proc) == digests[0], "Restore the exact previous kernel.");
+            File.WriteAllText(Path.Combine(directory, "engine-test.log"), "gpu: loaded " +
+                KernelVersions.DefaultModule() + " (mask 0xab) mask2 0xcd\n");
+            Check(KernelVersions.Loaded(Path.Combine(directory, "engine-test.log"), directory,
+                (long)(WidgetBackend.Timestamp() * 1000) + 1000) == digests[0], "Identify the module in the engine load log.");
+            kernels.Select(null, null);
+            Check(new KernelVersions().Configure(new ProcessStartInfo()) == null, "Restore the engine default.");
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("INKLING_WIDGET_ENGINE", engine);
+            Environment.SetEnvironmentVariable("INKLING_WIDGET_ENGINE_ARGUMENTS", args);
+            Environment.SetEnvironmentVariable("IE_INKLING_KERNELS", env);
+        }
+    }
+
     private static void Main(string[] args)
     {
         if (args.Length != 2) throw new ArgumentException("Pass an isolated test directory and the native OpenCode profile.");
         Environment.SetEnvironmentVariable("INKLING_WIDGET_STATE", args[0]);
         AdapterChecks();
+        KernelChecks(args[0]);
         PromptCacheChecks(args[0]);
         ProjectionChecks();
         CopilotChecks(args[0]);

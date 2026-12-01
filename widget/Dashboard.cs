@@ -101,7 +101,10 @@ internal sealed class Dashboard : Form
     private readonly ToolTip hints = new ToolTip();
     private readonly ActionButton power;
     private readonly Meter meter;
-    private readonly Button detailsToggle, logs;
+    private readonly Button detailsToggle, logs, kernelButton;
+    private readonly ContextMenuStrip kernelMenu = new ContextMenuStrip();
+    private Dictionary<string, object> kernelView;
+    private string kernelError;
     private readonly CheckBox pinned;
     private readonly ListBox modelList;
     private readonly Dictionary<Control, int> bodyPositions = new Dictionary<Control, int>();
@@ -191,6 +194,10 @@ internal sealed class Dashboard : Form
         detailsToggle.TextAlign = ContentAlignment.MiddleLeft;
         detailsToggle.Padding = new Padding(8, 0, 8, 0);
         detailsToggle.Click += delegate { ToggleDetails(); };
+        kernelButton = AddButton("Kernel  ▾", 194, 209, 176, 26, false, true);
+        kernelButton.AccessibleName = "Kernel version";
+        kernelButton.Click += delegate { OpenKernelMenu(); };
+        detailControls.Add(kernelButton);
         int detailsTop = detailsToggle.Bottom + 15;
         var model = AddLineOfText(20, detailsTop, 350, 22);
         runtimeName = AddInline(model, "—", 9f, 0, Muted, 14);
@@ -234,12 +241,13 @@ internal sealed class Dashboard : Form
                                  Math.Max(display.Top, Math.Min(display.Top + 40, display.Bottom - Height)));
             ConnectBackend();
         };
-        FormClosed += delegate { DisconnectBackend(); hints.Dispose(); };
+        FormClosed += delegate { DisconnectBackend(); hints.Dispose(); kernelMenu.Dispose(); };
         power.TabIndex = 0;
         pinned.TabIndex = 1;
         modelList.TabIndex = 2;
         detailsToggle.TabIndex = 3;
-        logs.TabIndex = 4;
+        kernelButton.TabIndex = 4;
+        logs.TabIndex = 5;
         ActiveControl = power;
     }
 
@@ -741,11 +749,12 @@ internal sealed class Dashboard : Form
         backend = null;
     }
 
-    private void SendCommand(string action, string key = null, bool? open = null)
+    private void SendCommand(string action, string key = null, bool? open = null, string file = null)
     {
         if (backend == null) return;
         var message = new Dictionary<string, object> { { "action", action } };
         if (key != null) message["key"] = key;
+        if (file != null) message["file"] = file;
         if (open.HasValue) message["open"] = open.Value;
         try { backend.StandardInput.WriteLine(new JavaScriptSerializer().Serialize(message)); }
         catch (IOException) { ShowBackendError(); }
@@ -758,6 +767,44 @@ internal sealed class Dashboard : Form
         ShowActivity("error", null, false, "Backend disconnected");
         hints.SetToolTip(power, "Backend disconnected");
         power.Enabled = false;
+        kernelButton.Enabled = false;
+    }
+
+    private string PickKernelFile(bool catalog)
+    {
+        using (var picker = new OpenFileDialog {
+            Title = catalog ? "Import kernel versions" : "Locate the verified kernel module",
+            Filter = catalog ? "Workbench catalog|kernel-versions.json|JSON files|*.json" : "GPU kernel module|*.hsaco",
+            RestoreDirectory = true })
+            return picker.ShowDialog(this) == DialogResult.OK ? picker.FileName : null;
+    }
+
+    private void OpenKernelMenu()
+    {
+        while (kernelMenu.Items.Count != 0) kernelMenu.Items[0].Dispose();
+        var rows = Get(kernelView, "versions") as object[] ?? new object[0];
+        if (!String.IsNullOrEmpty(kernelError))
+            kernelMenu.Items.Add(kernelError).Enabled = false;
+        foreach (var row in rows.OfType<Dictionary<string, object>>())
+        {
+            string key = Str(row, "key");
+            bool available = Flag(row, "available");
+            string label = key + (key == Str(kernelView, "active") ? "  (running)" : "") + (available ? "" : "…");
+            var item = new ToolStripMenuItem(label) { Checked = key == Str(kernelView, "selected"), AccessibleName = key };
+            item.Click += delegate {
+                string file = available ? null : PickKernelFile(false);
+                if (available || file != null) SendCommand("kernel_select", key, file: file);
+            };
+            kernelMenu.Items.Add(item);
+        }
+        if (rows.Length > 0) kernelMenu.Items.Add(new ToolStripSeparator());
+        if (Flag(kernelView, "override"))
+            kernelMenu.Items.Add("Use engine default", null, delegate { SendCommand("kernel_select", ""); });
+        kernelMenu.Items.Add("Import versions…", null, delegate {
+            string file = PickKernelFile(true);
+            if (file != null) SendCommand("kernel_import", file: file);
+        });
+        kernelMenu.Show(kernelButton, new Point(0, kernelButton.Height));
     }
 
     private static Dictionary<string, object> ParseView(string wire)
@@ -779,6 +826,19 @@ internal sealed class Dashboard : Form
 
     private void ApplyView(Dictionary<string, object> view)
     {
+        if (view.ContainsKey("kernel") || view.ContainsKey("kernel_error"))
+        {
+            if (view.ContainsKey("kernel")) kernelView = Get(view, "kernel") as Dictionary<string, object>;
+            if (view.ContainsKey("kernel_error")) kernelError = Get(view, "kernel_error") as string;
+            string label = kernelError != null ? "Kernel  ⚠" : Str(kernelView, "label", "Kernel  ▾");
+            string hint = kernelError ?? Str(kernelView, "hint", "Choose the GPU kernel for the next start");
+            SetText(kernelButton, label);
+            if (kernelButton.AccessibleDescription != hint)
+            {
+                kernelButton.AccessibleDescription = hint;
+                hints.SetToolTip(kernelButton, hint);
+            }
+        }
         if (view.ContainsKey("models")) ApplyModelRows(Get(view, "models") as object[], Str(view, "selected"));
         if (view.ContainsKey("activity")) ShowActivity(Str(view, "tone"), Str(view, "input_phase"),
             Flag(view, "output_active"), Str(view, "input_hint", "Input idle"));

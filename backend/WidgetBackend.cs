@@ -55,6 +55,8 @@ internal sealed class WidgetBackend
     private static readonly string[] ActivityFields = { "activity", "tone", "input_phase", "output_active", "input_hint" };
     private static readonly DateTime Epoch = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc);
     private readonly RuntimeInventory inventory = new RuntimeInventory();
+    private readonly KernelVersions kernels = new KernelVersions();
+    private string kernelError;
     private readonly Func<string, Json> readState;
     private readonly Func<bool> isManaged;
     private readonly CopilotActivity copilot = new CopilotActivity();
@@ -133,6 +135,16 @@ internal sealed class WidgetBackend
             details = (bool)command["open"];
             memoryAfter = 0;
         }
+        else if (action == "kernel_select" || action == "kernel_import")
+        {
+            kernelError = null;
+            try
+            {
+                if (action == "kernel_import") kernels.Import(Wire.Text(command, "file"));
+                else kernels.Select(Wire.Text(command, "key"), Wire.Text(command, "file"));
+            }
+            catch (Exception error) { if (!IsKernelError(error)) throw; kernelError = error.Message; }
+        }
         else if (action == "power")
         {
             string intent;
@@ -156,6 +168,19 @@ internal sealed class WidgetBackend
             catch (InvalidOperationException error) { transition = null; commandError = error.Message; }
             catch (System.ComponentModel.Win32Exception error) { transition = null; commandError = error.Message; }
         }
+    }
+
+    private static bool IsKernelError(Exception error)
+    {
+        return error is IOException || error is InvalidDataException || error is UnauthorizedAccessException ||
+            error is ArgumentException || error is InvalidOperationException || error is NotSupportedException;
+    }
+
+    private Json KernelView(string status)
+    {
+        if (!details) return null;
+        try { return kernels.View(readState("runtime.json"), status == "running"); }
+        catch (Exception error) { if (!IsKernelError(error)) throw; kernelError = error.Message; return null; }
     }
 
     private static Json Retain(Dictionary<string, Json> measurements, string key, Json[] requests, Func<Json, bool> available)
@@ -284,6 +309,7 @@ internal sealed class WidgetBackend
                 "bar_loaded", loaded.HasValue ? (double?)Math.Min(used, loaded.Value) / width : null),
             "rates", Wire.Map("input", inputRate, "output", exact ?? estimated,
                 "approximate", !exact.HasValue && estimated.HasValue),
+            "kernel", KernelView(status), "kernel_error", kernelError,
             "details", Wire.Map("runtime", model == null ? "—" : model.Server.Runtime,
                 "pid", model == null ? (int?)null : model.Server.Pid, "vram", vram / 1073741824.0,
                 "sessions_title", sessions.Length == 0 ? "Sessions" : "Sessions · " + sessions.Length,

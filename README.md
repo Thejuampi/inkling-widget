@@ -55,6 +55,12 @@ git -C "<rdna4-checkout>" apply "<widget-checkout>/engine-patches/rdna4-checkpoi
 
 When `INKLING_WIDGET_PROMPT_CACHE` is set, the widget passes the path to its engine with an 8 GB disk budget, no permanent RAM tier, a 125 MB write queue and a 125 MB pinned buffer budget. Cached files contain prompt tokens. An existing engine cache configuration takes precedence. After rebuilding the engine, its `dcache_io_check` test exercises bounded writes, exact restores and concurrent reads and writes. The runtime log reports the prefix length restored on a session switch.
 
+### GPU kernel versions
+
+Open **Details → Kernel** to choose the module for the next Inkling start. The check mark identifies the selection. **(running)** identifies the module confirmed by the engine. While a change is pending the button reads **Next**. Use the existing power button to stop and start the engine when your session is ready. Choose the previous version in the same menu to roll back.
+
+For a new installation, choose **Import versions…** and open the Workbench `rdna4/kernel-versions.json`. The native backend imports the available modules from the Workbench cache or the configured engine, verifies SHA-256, and keeps a local copy. A version with an ellipsis lets you locate a matching compiled `.hsaco`. **Use engine default** restores the installation's normal module resolution. [Workbench kernel catalog](https://github.com/Thejuampi/local-model-workbench/tree/main/rdna4)
+
 ### OpenCode Desktop
 
 Open **OpenCode** from the Start menu or desktop shortcut. In a new session, choose **inkling-minimal** from the native agent picker. The bundled configuration makes **inkling-minimal** and **Inkling 2 Mini** the defaults for new sessions where the project has no override. OpenCode sessions appear alongside Copilot sessions under **Details** in the widget. Turn on Inkling in the widget when the engine is off.

@@ -15,6 +15,7 @@ def snapshots(executable, destination):
         'power': {'label': 'Stop', 'enabled': True, 'accent': False, 'hint': 'Stop Inkling 2 Mini'},
         'models': [{'key': 'inkling', 'label': 'Inkling 2 Mini', 'source': 'RDNA4'}],
         'selected': 'inkling',
+        'kernel': {'label': 'Kernel  r87 ▾', 'hint': 'Kernel for next start: r87. Running: r87'},
         'context': {'heading': 'Last context', 'used': 40_680, 'total': 131_072, 'approximate': False,
                     'input_limit': 106_496, 'output_limit': 24_576, 'bar_used': 40_500 / 131_072,
                     'bar_boundary': 106_496 / 131_072, 'bar_generated': 180 / 131_072, 'bar_alert': False},
@@ -148,6 +149,9 @@ def check_disclosure(compact, expanded):
     overview = (round(20 * scale), round(95 * scale), round(370 * scale), compact_rules[0])
     if compact.crop(overview).tobytes() != expanded.crop(overview).tobytes():
         raise AssertionError('Showing Details changed the metrics area.')
+    selector = tuple(round(n * scale) for n in (195, 239, 368, 264))
+    if len(compact.crop(selector).getcolors() or []) != 1 or compact.crop(selector).tobytes() == expanded.crop(selector).tobytes():
+        raise AssertionError('The kernel selector must appear only in Details.')
     last_seen = expanded.crop(tuple(round(coord * scale) for coord in (291, 359, 370, 396)))
     if not any(color == (166, 185, 197) for _, color in last_seen.getcolors(last_seen.width * last_seen.height)):
         raise AssertionError('Details should show the time of the last request.')
